@@ -30,6 +30,9 @@ coverage.out
 go-test-report.xml
 coverage.xml
 
+# Ai
+AGENTS.md
+
 # 同步
 /scripts/ci/delete-release.sh
 /scripts/ci/describe-artifact.sh
