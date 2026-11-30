@@ -676,3 +676,19 @@ cover-go-cobertura: cover-go
 fetch-scripts:
 	@echo "[Scripts] 同步 CI 模板脚本..."
 	sh scripts/ci/fetch-scripts.sh
+
+# 更新 fetch-scripts.sh 自身（按 CI 平台自动选源）
+.PHONY: update-fetch-scripts
+update-fetch-scripts:
+	@platform=default; \
+	if [ "$${GITHUB_ACTIONS:-}" = "true" ]; then \
+		platform=github; \
+	elif [ "$${CNB:-}" = "true" ]; then \
+		platform=cnb; \
+	fi; \
+	case "$$platform" in \
+		github) url='https://raw.githubusercontent.com/dtapps/ci-templates/main/scripts/ci/fetch-scripts.sh' ;; \
+		*) url='https://cnb.cool/dtapp/ci-templates/-/git/raw/main/scripts/ci/fetch-scripts.sh' ;; \
+	esac; \
+	echo "[Scripts] 更新 fetch-scripts.sh 自身 (platform=$$platform, url=$$url)"; \
+	curl -fsSL "$$url" -o scripts/ci/fetch-scripts.sh
