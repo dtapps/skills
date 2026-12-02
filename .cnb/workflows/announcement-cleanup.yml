@@ -85,7 +85,6 @@
       options:
         fromFile: close-issue-refs.txt
         state: close
-
 master:
   'crontab: 0 1 * * *':
     - *announcement_cleanup

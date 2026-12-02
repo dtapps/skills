@@ -30,7 +30,6 @@
       script: make check-go-test
     - name: 运行 Go 依赖漏洞检查
       script: make check-go-vuln
-
 '**':
   push:
     - *push

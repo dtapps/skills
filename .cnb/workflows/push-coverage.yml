@@ -33,7 +33,6 @@
         diff_pct: COVERAGE_DIFF_PCT
     - name: 输出覆盖率
       script: 'echo "coverage: lines=$COVERAGE_LINES diff=$COVERAGE_DIFF_PCT"'
-
 '**':
   push:
     - *push_coverage
