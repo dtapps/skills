@@ -12,7 +12,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/dtapp/skills/types"
+	"cnb.cool/dtapp/skills/types"
 )
 
 //go:embed templates/skill.md.tpl

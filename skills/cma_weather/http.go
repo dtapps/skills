@@ -3,7 +3,7 @@ package cma_weather
 import (
 	"time"
 
-	"github.com/dtapp/skills/config"
+	"cnb.cool/dtapp/skills/config"
 	"resty.dev/v3"
 )
 

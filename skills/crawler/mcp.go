@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dtapp/skills/config"
+	"cnb.cool/dtapp/skills/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

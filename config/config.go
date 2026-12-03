@@ -7,8 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dtapp/skills/types"
-
+	"cnb.cool/dtapp/skills/types"
 	"github.com/spf13/viper"
 )
 

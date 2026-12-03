@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dtapp/skills/config"
-	"github.com/dtapp/skills/ui"
-
+	"cnb.cool/dtapp/skills/config"
+	"cnb.cool/dtapp/skills/ui"
 	"github.com/spf13/cobra"
 )
 

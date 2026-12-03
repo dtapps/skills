@@ -3,10 +3,9 @@ package amap_map
 import (
 	"fmt"
 
-	"github.com/dtapp/skills/config"
-	"github.com/dtapp/skills/skills"
-	"github.com/dtapp/skills/types"
-
+	"cnb.cool/dtapp/skills/config"
+	"cnb.cool/dtapp/skills/skills"
+	"cnb.cool/dtapp/skills/types"
 	"github.com/spf13/cobra"
 )
 

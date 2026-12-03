@@ -1,4 +1,4 @@
-module github.com/dtapp/skills
+module cnb.cool/dtapp/skills
 
 go 1.27.4
 

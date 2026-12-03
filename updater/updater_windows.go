@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dtapp/skills/types"
+	"cnb.cool/dtapp/skills/types"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )

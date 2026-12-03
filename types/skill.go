@@ -1,7 +1,7 @@
 package types
 
 // ProjectName 项目名称
-// 在构建时通过 -ldflags 注入，例如: -X github.com/dtapp/skills/types.ProjectName=dtskills
+// 在构建时通过 -ldflags 注入，例如: -X cnb.cool/dtapp/skills/types.ProjectName=dtskills
 var ProjectName = "dtskills"
 
 // SkillInfo 技能配置信息

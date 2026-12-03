@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dtapp/skills/types"
+	"cnb.cool/dtapp/skills/types"
 )
 
 // InstallType 安装类型

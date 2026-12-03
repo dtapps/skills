@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dtapp/skills/ui"
+	"cnb.cool/dtapp/skills/ui"
 )
 
 // downloadWithProgressBar 使用 progress bar 下载
