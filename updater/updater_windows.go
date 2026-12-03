@@ -3,12 +3,14 @@
 package updater
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -96,18 +98,17 @@ func isInstalledByMSI() bool {
 	return false
 }
 
-// buildPackageURL 构建包下载 URL
-func buildPackageURL(repoURL, version string, installType InstallType) string {
+// buildPackageURL 按打包来源构建安装包下载地址。
+func (u *Updater) buildPackageURL(version string, installType InstallType) string {
+	arch := "amd64"
+	if runtime.GOARCH == "arm64" {
+		arch = "arm64"
+	}
 	switch installType {
 	case InstallTypeMSI:
-		// 根据架构选择 MSI 文件
-		arch := "amd64"
-		if os.Getenv("PROCESSOR_ARCHITECTURE") == "ARM64" {
-			arch = "arm64"
-		}
-		return fmt.Sprintf("%s/-/releases/download/%s/%s_%s.msi", repoURL, version, types.ProjectName, arch)
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s_%s.msi", types.ProjectName, arch))
 	default:
-		return fmt.Sprintf("%s/-/releases/download/%s/%s-windows-amd64%s", repoURL, version, types.ProjectName, archiveExt())
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-windows-%s%s", types.ProjectName, arch, archiveExt()))
 	}
 }
 
@@ -133,14 +134,21 @@ func (u *Updater) updateWithMSI(targetPath string) error {
 		return fmt.Errorf("获取最新版本失败: %w", err)
 	}
 
-	msiURL := buildPackageURL(u.repoURL, latestVersion, InstallTypeMSI)
+	msiURL := u.buildPackageURL(latestVersion, InstallTypeMSI)
 
 	fmt.Printf("检测到通过 MSI 安装，正在下载 MSI 安装包...\n")
 	fmt.Printf("下载地址: %s\n", msiURL)
 
 	// 下载 MSI 文件
-	// #nosec G107 - msiURL 是程序内部构造的 URL，非用户输入
-	resp, err := http.Get(msiURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	req, err := u.newRequest(ctx, http.MethodGet, msiURL)
+	if err != nil {
+		return fmt.Errorf("创建下载请求失败: %w", err)
+	}
+
+	resp, err := u.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 MSI 失败: %w", err)
 	}

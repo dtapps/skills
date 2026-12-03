@@ -448,7 +448,13 @@ GORELEASER ?= $(shell command -v goreleaser 2>/dev/null || echo $(HOME)/go/bin/g
 
 # goreleaser 构建时注入的版本名：流水线在 tag 创建前构建，用 GORELEASER_CURRENT_TAG 覆盖当前 tag；
 # 本仓库的 tag 可能被 git describe 识别成 refs/tags/...，这里统一剥掉前缀。
-GORELEASER_ENV = GORELEASER_CURRENT_TAG=$(patsubst refs/tags/%,%,$(VERSION))
+# DTSKILLS_BUILD_SOURCE 决定自升级从哪个平台取文件：CNB 流水线用 cnb，GitHub 流水线用 github。
+# UPDATE_TOKEN 是只读令牌，由 CI 环境注入后写进二进制；本地构建未配置时为空。
+DTSKILLS_BUILD_SOURCE ?= cnb
+UPDATE_TOKEN ?=
+# 用环境变量传给 GoReleaser，不写进命令行，避免 CNB/GitHub 日志打印真实 token。
+export UPDATE_TOKEN
+GORELEASER_ENV = GORELEASER_CURRENT_TAG=$(patsubst refs/tags/%,%,$(VERSION)) DTSKILLS_BUILD_SOURCE=$(DTSKILLS_BUILD_SOURCE)
 
 # 同时编译/链接的目标数。默认按 CPU 数并发，CI 容器内存有限时容易在链接阶段被
 # OOM Killer 杀掉（`link: signal: killed`）。本地默认 1，CI 环境（CI=true）默认 2，

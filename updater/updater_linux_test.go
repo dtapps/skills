@@ -5,6 +5,7 @@ package updater
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -45,6 +46,7 @@ func TestDetectInstallType(t *testing.T) {
 func TestBuildPackageURL(t *testing.T) {
 	repoURL := "https://cnb.cool/dtapp/skills"
 	version := "v1.0.0"
+	u := New("v1.0.0", "abc123", repoURL)
 
 	tests := []struct {
 		name        string
@@ -54,23 +56,23 @@ func TestBuildPackageURL(t *testing.T) {
 		{
 			name:        "deb包URL",
 			installType: InstallTypeDeb,
-			wantContain: "_amd64.deb",
+			wantContain: "dtskills-linux-" + runtime.GOARCH + ".deb",
 		},
 		{
 			name:        "rpm包URL",
 			installType: InstallTypeRpm,
-			wantContain: ".x86_64.rpm",
+			wantContain: "dtskills-linux-" + runtime.GOARCH + ".rpm",
 		},
 		{
 			name:        "二进制URL",
 			installType: InstallTypeBinary,
-			wantContain: "linux-amd64",
+			wantContain: "dtskills-linux-" + runtime.GOARCH,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := buildPackageURL(repoURL, version, tt.installType)
+			got := u.buildPackageURL(version, tt.installType)
 			if got == "" {
 				t.Error("buildPackageURL() returned empty string")
 			}

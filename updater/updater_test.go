@@ -4,6 +4,10 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,6 +47,178 @@ func TestNew(t *testing.T) {
 				t.Errorf("New() currentVersion = %v, want %v", u.currentVersion, tt.currentVersion)
 			}
 		})
+	}
+}
+
+func TestNewUsesBuildSource(t *testing.T) {
+	oldBuildSource := BuildSource
+	defer func() { BuildSource = oldBuildSource }()
+
+	t.Run("github 构建使用 GitHub 文件", func(t *testing.T) {
+		BuildSource = "github"
+		u := New("v1.0.0", "abc123", "")
+		if u.source != SourceGitHub {
+			t.Fatalf("source = %v, want %v", u.source, SourceGitHub)
+		}
+		if u.repoURL != "https://github.com/dtapps/skills" {
+			t.Errorf("repoURL = %v, want GitHub 仓库", u.repoURL)
+		}
+		want := "https://github.com/dtapps/skills/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
+		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.tar.gz"); got != want {
+			t.Errorf("releaseDownloadURL() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("cnb 构建使用 CNB 文件", func(t *testing.T) {
+		BuildSource = "cnb"
+		u := New("v1.0.0", "abc123", "")
+		if u.source != SourceCNB {
+			t.Fatalf("source = %v, want %v", u.source, SourceCNB)
+		}
+		if u.repoURL != "https://cnb.cool/dtapp/skills" {
+			t.Errorf("repoURL = %v, want CNB 仓库", u.repoURL)
+		}
+		want := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
+		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.tar.gz"); got != want {
+			t.Errorf("releaseDownloadURL() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("显式 repo 覆盖打包来源", func(t *testing.T) {
+		BuildSource = "github"
+		u := New("v1.0.0", "abc123", "https://cnb.cool/dtapp/skills")
+		if u.source != SourceCNB {
+			t.Errorf("source = %v, want %v", u.source, SourceCNB)
+		}
+	})
+}
+
+func TestNewUsesBuildToken(t *testing.T) {
+	oldBuildToken := BuildToken
+	defer func() { BuildToken = oldBuildToken }()
+	BuildToken = "test-token"
+
+	u := New("v1.0.0", "abc123", "")
+	if u.token != "test-token" {
+		t.Errorf("token = %q, want %q", u.token, "test-token")
+	}
+
+	req, err := u.newRequest(context.Background(), http.MethodGet, "https://cnb.cool/dtapp/skills")
+	if err != nil {
+		t.Fatalf("newRequest() error: %v", err)
+	}
+	if got := req.Header.Get("Authorization"); got != "Bearer test-token" {
+		t.Errorf("Authorization = %q, want %q", got, "Bearer test-token")
+	}
+
+	req, err = u.newRequest(context.Background(), http.MethodGet, "https://example.com")
+	if err != nil {
+		t.Fatalf("newRequest() error: %v", err)
+	}
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Errorf("Authorization = %q, CNB 令牌不能发给第三方地址", got)
+	}
+}
+
+func TestGetLatestFromCNBAPISkipsTagWithoutAsset(t *testing.T) {
+	oldBuildSource, oldBuildToken, oldAPIBase := BuildSource, BuildToken, cnbAPIBaseURL
+	defer func() {
+		BuildSource = oldBuildSource
+		BuildToken = oldBuildToken
+		cnbAPIBaseURL = oldAPIBase
+	}()
+	BuildSource = "cnb"
+	BuildToken = "test-token"
+
+	asset := New("v1.0.20", "abc123", "https://cnb.cool/dtapp/skills").archiveFileName()
+	const wantCommit = "8c1b8baf8d81b6f78607bb8c894dfaf34c2e96d9"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/dtapp/skills/-/releases", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
+			t.Errorf("Authorization = %q, want Bearer test-token", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/vnd.cnb.api+json" {
+			t.Errorf("Accept = %q, want application/vnd.cnb.api+json", got)
+		}
+		if got := r.URL.Query().Get("page"); got != "1" {
+			t.Errorf("page = %q, want 1", got)
+		}
+		if got := r.URL.Query().Get("page_size"); got != "10" {
+			t.Errorf("page_size = %q, want 10", got)
+		}
+
+		_, _ = fmt.Fprintf(w,
+			`[{"tag_name":"v1.0.21","tag_commitish":"deadbeef","assets":[{"name":"other"}]},`+
+				`{"tag_name":"v1.0.21-rc.1","tag_commitish":"%s","assets":[{"name":"%s"}]}]`,
+			wantCommit, asset)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cnbAPIBaseURL = srv.URL
+
+	u := New("v1.0.20", "abc123", "https://cnb.cool/dtapp/skills")
+	version, commit, err := u.getLatestFromCNB()
+	if err != nil {
+		t.Fatalf("getLatestFromCNB() error: %v", err)
+	}
+	if version != "v1.0.21-rc.1" {
+		t.Errorf("version = %q, want v1.0.21-rc.1（不能被截成 v1.0.21）", version)
+	}
+	if commit != wantCommit {
+		t.Errorf("commit = %q, want %q", commit, wantCommit)
+	}
+}
+
+func TestGetLatestFromGitHubSkipsTagWithoutAsset(t *testing.T) {
+	oldBuildSource, oldBuildToken, oldAPIBase := BuildSource, BuildToken, githubAPIBaseURL
+	defer func() {
+		BuildSource = oldBuildSource
+		BuildToken = oldBuildToken
+		githubAPIBaseURL = oldAPIBase
+	}()
+	BuildSource = "github"
+	BuildToken = "cnb-token"
+
+	asset := New("v1.0.20", "abc123", "https://github.com/dtapps/skills").archiveFileName()
+	const wantCommit = "c1b2a3d4e5f60718293a4b5c6d7e8f9012345678"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/dtapps/skills/releases", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, CNB 令牌不能发给 GitHub", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/vnd.github+json" {
+			t.Errorf("Accept = %q, want application/vnd.github+json", got)
+		}
+		if got := r.Header.Get("X-GitHub-Api-Version"); got != "2022-11-28" {
+			t.Errorf("X-GitHub-Api-Version = %q, want 2022-11-28", got)
+		}
+		if got := r.URL.Query().Get("per_page"); got != "10" {
+			t.Errorf("per_page = %q, want 10", got)
+		}
+
+		_, _ = fmt.Fprintf(w,
+			`[{"tag_name":"v1.0.21","target_commitish":"master","assets":[{"name":"other"}]},`+
+				`{"tag_name":"v1.0.21-rc.1","target_commitish":"%s","assets":[{"name":"%s"}]}]`,
+			wantCommit, asset)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	githubAPIBaseURL = srv.URL
+
+	u := New("v1.0.20", "abc123", "https://github.com/dtapps/skills")
+	version, commit, err := u.getLatestVersionAndCommit()
+	if err != nil {
+		t.Fatalf("getLatestVersionAndCommit() error: %v", err)
+	}
+	if version != "v1.0.21-rc.1" {
+		t.Errorf("version = %q, want v1.0.21-rc.1", version)
+	}
+	if commit != wantCommit {
+		t.Errorf("commit = %q, want %q", commit, wantCommit)
 	}
 }
 

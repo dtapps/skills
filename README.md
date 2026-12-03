@@ -39,55 +39,32 @@ make build
 make build-all
 ```
 
-### 下载预编译二进制
+### 一键安装脚本
 
-从 [Releases](https://cnb.cool/dtapp/skills/-/releases) 页面下载对应平台的二进制文件。
-
-### 通过包管理器安装
-
-#### Debian/Ubuntu (deb 包)
+macOS / Linux：
 
 ```bash
-# 下载 deb 包
-wget https://cnb.cool/dtapp/skills/-/releases/download/latest/dtskills_amd64.deb
-
-# 安装
-sudo dpkg -i dtskills_amd64.deb
-
-# 如果缺少依赖，修复依赖关系
-sudo apt-get install -f
+curl -fsSL https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.sh | sh
 ```
 
-安装后可直接使用 `dtskills` 命令：
+Windows（PowerShell）：
 
-```bash
-dtskills version
-dtskills generate
+```powershell
+irm https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.ps1 | iex
 ```
 
-#### RHEL/CentOS/Fedora (rpm 包)
+脚本会自动识别系统与架构，下载 CNB 最新发布的压缩包，并安装 `dtskills`：
 
-```bash
-# 下载 rpm 包
-wget https://cnb.cool/dtapp/skills/-/releases/download/latest/dtskills.x86_64.rpm
+- macOS / Linux：`/usr/local/bin/dtskills`（目录不可写时为 `~/.local/bin/dtskills`）
+- Windows：`%LOCALAPPDATA%\Programs\dtskills\dtskills.exe`，并加入用户 PATH
 
-# 安装
-sudo rpm -i dtskills.x86_64.rpm
-
-# 或者使用 dnf
-sudo dnf install dtskills.x86_64.rpm
-```
-
-安装后可直接使用 `dtskills` 命令：
+验证安装：
 
 ```bash
 dtskills version
-dtskills generate
-dtskills upgrade
-dtskills help
 ```
 
-**注意**：通过 deb/rpm 安装后，二进制文件位于 `/usr/bin/dtskills`；配置文件位于 `~/.config/dtskills/config.yaml`，可用 `dtskills config init` 初始化。
+如需手动安装，可从 [Releases](https://cnb.cool/dtapp/skills/-/releases) 页面下载对应平台文件。
 
 ## 使用方法
 

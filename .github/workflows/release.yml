@@ -221,7 +221,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.interior_version }}
-        run: VERSION="${VERSION}" make goreleaser-release
+        run: VERSION="${VERSION}" DTSKILLS_BUILD_SOURCE=github make goreleaser-release
       - name: 上传产物
         uses: actions/upload-artifact@v7
         with:

@@ -51,6 +51,10 @@ builds:
       - -X 'main.GitCommit={{ .ShortCommit }}'
       - -X 'main.BuildTime={{ time "2006-01-02 15:04:05 UTC" }}'
       - -X 'github.com/dtapp/skills/types.ProjectName=dtskills'
+      # 由流水线注入 cnb / github，决定自升级时从哪个平台下载发布文件。
+      - -X 'github.com/dtapp/skills/updater.BuildSource={{ .Env.DTSKILLS_BUILD_SOURCE }}'
+      # CNB 只读令牌也在构建时注入；GitHub 构建未设置时为空，用户运行时无需设置环境变量。
+      - -X 'github.com/dtapp/skills/updater.BuildToken={{ .Env.UPDATE_TOKEN }}'
   # Linux 系统包用：nfpm 会把构建产物原样安装到 /usr/bin/<二进制名>，
   # 沿用 dtskills-<os>-<arch> 会装出 /usr/bin/dtskills-linux-amd64，所以这里必须叫 dtskills。
   # 其余字段走锚点复用，改 ldflags / flags 不用改两处。

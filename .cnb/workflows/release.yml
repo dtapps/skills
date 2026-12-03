@@ -76,6 +76,8 @@
   imports:
     - https://cnb.cool/dtapp/envs/-/blob/main/github.yml
     - https://cnb.cool/dtapp/envs/-/blob/main/npc.yml
+    # 提供自升级用的只读 UPDATE_TOKEN；构建时通过 ldflags 注入二进制。
+    - https://cnb.cool/dtapp/envs/-/blob/main/skills.yml
   # 公告评论的开关/内容：
   # - NPC_ENABLED：从 envs/npc.yml 导入的全局总开关，false 时所有 NPC 触发点都不工作；
   # - ANNOUNCEMENT_COMMENT_TEXT：评论正文，@ 本仓库自定义 NPC「发版日志助手」
@@ -112,7 +114,9 @@
       script: make deps-go
     # GoReleaser 统一负责六平台交叉编译、Linux 系统包（deb/rpm/apk/Arch）与 SHA256SUMS。
     - name: 构建所有平台产物
-      script: VERSION=${INTERIOR_VERSION} make goreleaser-release
+      script: |
+        set -eu
+        VERSION=${INTERIOR_VERSION} UPDATE_TOKEN=${UPDATE_TOKEN} DTSKILLS_BUILD_SOURCE=cnb make goreleaser-release
     # 版本号与 Tag 校验已在「版本门禁」pipeline 中完成，门禁通过后才走到这里。
     # 正文由 release-changelog 插件生成（发布信息 / 下载表 / 校验 / 更新内容），
     # 后续 git:release 与发版公告都复用 release_body.md。
@@ -135,10 +139,11 @@
         artifact_count: RELEASE_ARTIFACT_COUNT
     # 生成 Release 选项文件，供 git:release 的 optionsFrom 读取。
     #
-    # 为什么不用 options 里的 ${INTERIOR_PRERELEASE} 直接插值：preRelease 的类型是严格的
-    # Boolean（对比 latest 明确允许 "true"|"false" 字符串），而变量替换产出的是字符串
-    # "false"，字符串在布尔位置上容易被当成真值，导致正式版也被勾成预发布。
-    # 走 optionsFrom 读到的是 JSON 里真正的布尔值，没有这个歧义。
+    # preRelease / latest 都必须是真正的 JSON Boolean：
+    # - preRelease 严格 Boolean，字符串 "false" 容易被当成真值；
+    # - latest 虽然接受字符串，但统一走 Boolean，避免两套口径。
+    # 版本号无后缀时版本门禁给出 INTERIOR_PRERELEASE=false：preRelease=false、latest=true；
+    # 带 rc/beta/alpha/nightly 后缀时反之。
     # descriptionFromFile 同理：正文里有反引号、管道符和换行，塞进插值里容易被转义毁掉。
     - name: 生成 Release 选项文件
       script: |
@@ -154,19 +159,22 @@
         if [ "${INTERIOR_PRERELEASE}" = "true" ]; then
           release_title="${project_name} ${INTERIOR_VERSION} (预发布)"
           prerelease_json=true
+          latest_json=false
         else
           release_title="${project_name} ${INTERIOR_VERSION}"
           prerelease_json=false
+          latest_json=true
         fi
 
-        printf '{\n  "tag": "%s",\n  "title": "%s",\n  "descriptionFromFile": "release_body.md",\n  "preRelease": %s\n}\n' \
-          "${INTERIOR_VERSION}" "${release_title}" "${prerelease_json}" > ./.cnb-release-options.json
+        printf '{\n  "tag": "%s",\n  "title": "%s",\n  "descriptionFromFile": "release_body.md",\n  "preRelease": %s,\n  "latest": %s\n}\n' \
+          "${INTERIOR_VERSION}" "${release_title}" "${prerelease_json}" "${latest_json}" > ./.cnb-release-options.json
         cat ./.cnb-release-options.json
-    # https://docs.cnb.cool/zh/build/internal-steps.html#git-release
+    # https://docs.cnb.cool/zh/build/internal-steps/git/release.html
     - name: 创建 Release
       type: git:release
-      # tag / title / preRelease / description 全部来自上一步写出的 JSON。
-      # 版本号带 -rc / -beta / -alpha / -nightly 后缀才勾选「预发布」，正式版不勾，不接受人工输入。
+      overlying: false # 非叠加模式：先删后建，重发同 tag 时以本次产物为准
+      # tag / title / preRelease / latest / description 全部来自上一步写出的 JSON。
+      # 版本号带 -rc / -beta / -alpha / -nightly 后缀才勾选「预发布」，正式版才设为 latest。
       optionsFrom: ./.cnb-release-options.json
     # https://docs.cnb.cool/zh/plugin/public/cnbcool/attachments.html
     - name: 上传 Release 附件

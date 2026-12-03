@@ -5,9 +5,11 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,32 +21,132 @@ import (
 	"github.com/minio/selfupdate"
 )
 
+// ReleaseSource 表示当前二进制的发布来源，决定升级时从哪个平台取文件。
+type ReleaseSource string
+
+const (
+	SourceCNB    ReleaseSource = "cnb"
+	SourceGitHub ReleaseSource = "github"
+)
+
+// BuildSource 由发布流水线通过 -ldflags 注入：cnb 或 github。
+// 本地构建或未注入时默认使用 CNB。
+var BuildSource = string(SourceCNB)
+
+// BuildToken 由发布流水线通过 -ldflags 注入的 CNB 只读令牌。
+// 构建时写入二进制并随发布包分发，用户运行时无需设置环境变量。
+// 该令牌只用于 CNB，不会发送给 GitHub。
+var BuildToken = ""
+
+// cnbAPIBaseURL 是 CNB OpenAPI 地址；测试中可替换为本地服务。
+var cnbAPIBaseURL = "https://api.cnb.cool"
+
+// githubAPIBaseURL 是 GitHub API 地址；测试中可替换为本地服务。
+var githubAPIBaseURL = "https://api.github.com"
+
 // Updater 更新器
 type Updater struct {
 	currentVersion string
 	currentCommit  string
 	repoURL        string
+	source         ReleaseSource
+	token          string
 	httpClient     *http.Client
 }
 
-// New 创建更新器
+// New 创建更新器。
 // currentVersion: 当前版本号
 // currentCommit: 当前 Git Commit ID
-// repoURL: 仓库地址，如 https://cnb.cool/dtapp/skills
+// repoURL: 仓库地址；留空时按打包来源选择 CNB / GitHub，传入时按 host 覆盖来源。
 func New(currentVersion, currentCommit, repoURL string) *Updater {
+	source := normalizeSource(BuildSource)
 	if repoURL == "" {
-		// 默认使用 cnb.cool 仓库
-		repoURL = "https://cnb.cool/dtapp/skills"
+		repoURL = defaultRepoURL(source)
+	} else if detected := sourceFromRepoURL(repoURL); detected != "" {
+		source = detected
 	}
+	repoURL = strings.TrimRight(repoURL, "/")
 
 	return &Updater{
 		currentVersion: currentVersion,
 		currentCommit:  currentCommit,
 		repoURL:        repoURL,
+		source:         source,
+		// 令牌在构建时注入，运行时不再读取环境变量。
+		token: strings.TrimSpace(BuildToken),
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+func normalizeSource(value string) ReleaseSource {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "github", "github.com", "gh", "github_actions":
+		return SourceGitHub
+	default:
+		return SourceCNB
+	}
+}
+
+func sourceFromRepoURL(repoURL string) ReleaseSource {
+	parsed, err := url.Parse(repoURL)
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "github.com":
+		return SourceGitHub
+	case "cnb.cool":
+		return SourceCNB
+	default:
+		return ""
+	}
+}
+
+func defaultRepoURL(source ReleaseSource) string {
+	if source == SourceGitHub {
+		return "https://github.com/dtapps/skills"
+	}
+	return "https://cnb.cool/dtapp/skills"
+}
+
+// releaseDownloadURL 返回对应平台的附件下载地址。
+func (u *Updater) releaseDownloadURL(version, fileName string) string {
+	if u.source == SourceGitHub {
+		return fmt.Sprintf("%s/releases/download/%s/%s", u.repoURL, version, fileName)
+	}
+	return fmt.Sprintf("%s/-/releases/download/%s/%s", u.repoURL, version, fileName)
+}
+
+// newRequest 创建请求；CNB 令牌只发给 CNB，不泄露给 GitHub 或第三方地址。
+func (u *Updater) newRequest(ctx context.Context, method, rawURL string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if u.shouldSendCNBToken(rawURL) {
+		req.Header.Set("Authorization", "Bearer "+u.token)
+	}
+	return req, nil
+}
+
+// shouldSendCNBToken 只在目标是 CNB 站点时附带构建时注入的令牌。
+// 测试会把 cnbAPIBaseURL 换成 httptest 地址，因此也放行该地址。
+func (u *Updater) shouldSendCNBToken(rawURL string) bool {
+	if u.source != SourceCNB || u.token == "" {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "cnb.cool" || host == "api.cnb.cool" {
+		return true
+	}
+	apiURL, err := url.Parse(cnbAPIBaseURL)
+	return err == nil && host == strings.ToLower(apiURL.Hostname())
 }
 
 // Check 检查是否有新版本
@@ -89,17 +191,33 @@ func (u *Updater) Check(force bool) (bool, string, string, string, error) {
 	return false, latestVersion, latestCommit, downloadURL, nil
 }
 
-// getLatestVersionAndCommit 从 CNB release 页面获取最新版本号和 Commit ID
+// getLatestVersionAndCommit 从当前打包来源对应的平台获取最新版本号和 Commit ID。
 func (u *Updater) getLatestVersionAndCommit() (string, string, error) {
-	releasesURL := u.repoURL + "/-/releases"
+	if u.source == SourceGitHub {
+		return u.getLatestFromGitHub()
+	}
+	return u.getLatestFromCNB()
+}
+
+// getLatestFromCNB 用 CNB OpenAPI 读取 Release 列表，选出首个带当前平台资产的版本。
+func (u *Updater) getLatestFromCNB() (string, string, error) {
+	if u.token == "" {
+		return "", "", fmt.Errorf("构建时未注入 UPDATE_TOKEN，CNB Release API 需要令牌")
+	}
+
+	apiURL, err := u.cnbAPIURL()
+	if err != nil {
+		return "", "", err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesURL, nil)
+	req, err := u.newRequest(ctx, http.MethodGet, apiURL)
 	if err != nil {
 		return "", "", fmt.Errorf("创建请求失败: %w", err)
 	}
+	req.Header.Set("Accept", "application/vnd.cnb.api+json")
 
 	resp, err := u.httpClient.Do(req)
 	if err != nil {
@@ -109,42 +227,156 @@ func (u *Updater) getLatestVersionAndCommit() (string, string, error) {
 		_ = resp.Body.Close()
 	}()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", "", fmt.Errorf("CNB Release API 鉴权失败（HTTP %d），请检查构建时注入的 UPDATE_TOKEN", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("服务器返回错误: %d", resp.StatusCode)
+		return "", "", fmt.Errorf("CNB 返回错误: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", "", fmt.Errorf("读取响应失败: %w", err)
+	var releases []struct {
+		TagName      string `json:"tag_name"`
+		TagCommitish string `json:"tag_commitish"`
+		IsLatest     bool   `json:"is_latest"`
+		Prerelease   bool   `json:"prerelease"`
+		Assets       []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return "", "", fmt.Errorf("解析 CNB 响应失败: %w", err)
 	}
 
-	bodyStr := string(body)
+	// 列表顺序即发布顺序；跳过存在 Release 但没有当前平台包的版本。
+	// 不依赖 is_latest / prerelease 标记：预发布也可以是最新可用版本。
+	wantAsset := u.archiveFileName()
+	for _, release := range releases {
+		if release.TagName == "" {
+			continue
+		}
+		hasAsset := false
+		for _, asset := range release.Assets {
+			if asset.Name == wantAsset {
+				hasAsset = true
+				break
+			}
+		}
+		if !hasAsset {
+			continue
+		}
 
-	// 匹配 CNB HTML 里的标签路径，例如: /dtapp/skills/-/releases/tag/v1.0.1
-	versionRe := regexp.MustCompile(`releases/tag/(v\d+\.\d+\.\d+)`)
-	versionMatch := versionRe.FindStringSubmatch(bodyStr)
-	if len(versionMatch) < 2 {
-		return "", "", fmt.Errorf("无法从 CNB 页面解析最新版本号，请检查仓库是否公开")
+		latestCommit := ""
+		if regexp.MustCompile(`^[a-f0-9]{7,40}$`).MatchString(release.TagCommitish) {
+			latestCommit = release.TagCommitish
+		}
+		return release.TagName, latestCommit, nil
 	}
-	latestVersion := versionMatch[1]
 
-	// 尝试匹配 Commit ID（CNB release 页面通常会显示）
-	// 匹配格式: commit/abc123 或 data-commit="abc123"
-	commitRe := regexp.MustCompile(`commit/([a-f0-9]{7,40})`)
-	commitMatch := commitRe.FindStringSubmatch(bodyStr)
-	latestCommit := ""
-	if len(commitMatch) >= 2 {
-		latestCommit = commitMatch[1]
-	}
-
-	return latestVersion, latestCommit, nil
+	return "", "", fmt.Errorf("CNB Release 列表前 10 个版本均未找到 %s 资产", wantAsset)
 }
 
-// buildDownloadURL 构建下载 URL
-// 格式: https://cnb.cool/dtapp/skills/-/releases/download/{tag}/{binary-name}-{os}-{arch}.{tar.gz|zip}
+// cnbAPIURL 从仓库地址推导 CNB Release 列表 API。
+func (u *Updater) cnbAPIURL() (string, error) {
+	parsed, err := url.Parse(u.repoURL)
+	if err != nil {
+		return "", fmt.Errorf("仓库地址无效: %w", err)
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", fmt.Errorf("仓库地址缺少 owner/repo: %s", u.repoURL)
+	}
+	return fmt.Sprintf("%s/%s/%s/-/releases?page=1&page_size=10", cnbAPIBaseURL, parts[0], parts[1]), nil
+}
+
+// getLatestFromGitHub 用 GitHub API 读取最新发布（含预发布），避免依赖动态渲染的页面。
+func (u *Updater) getLatestFromGitHub() (string, string, error) {
+	apiURL, err := u.githubAPIURL()
+	if err != nil {
+		return "", "", err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	req, err := u.newRequest(ctx, http.MethodGet, apiURL)
+	if err != nil {
+		return "", "", fmt.Errorf("创建请求失败: %w", err)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+
+	resp, err := u.httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("无法连接到 GitHub: %w", err)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("GitHub 返回错误: %d", resp.StatusCode)
+	}
+
+	var releases []struct {
+		TagName         string `json:"tag_name"`
+		TargetCommitish string `json:"target_commitish"`
+		Assets          []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return "", "", fmt.Errorf("解析 GitHub 响应失败: %w", err)
+	}
+
+	// 与 CNB 侧同口径：跳过存在 Release 但没有当前平台资产的版本。
+	wantAsset := u.archiveFileName()
+	for _, release := range releases {
+		if release.TagName == "" {
+			continue
+		}
+		hasAsset := false
+		for _, asset := range release.Assets {
+			if asset.Name == wantAsset {
+				hasAsset = true
+				break
+			}
+		}
+		if !hasAsset {
+			continue
+		}
+
+		// target_commitish 可能是分支名，只有看起来像 commit 时才带上。
+		latestCommit := ""
+		if regexp.MustCompile(`^[a-f0-9]{7,40}$`).MatchString(release.TargetCommitish) {
+			latestCommit = release.TargetCommitish
+		}
+		return release.TagName, latestCommit, nil
+	}
+
+	return "", "", fmt.Errorf("GitHub 最近发布均未找到 %s 资产", wantAsset)
+}
+
+// githubAPIURL 从仓库地址推导 GitHub Releases API。
+func (u *Updater) githubAPIURL() (string, error) {
+	parsed, err := url.Parse(u.repoURL)
+	if err != nil {
+		return "", fmt.Errorf("仓库地址无效: %w", err)
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", fmt.Errorf("仓库地址缺少 owner/repo: %s", u.repoURL)
+	}
+	return fmt.Sprintf("%s/repos/%s/%s/releases?per_page=10", githubAPIBaseURL, parts[0], parts[1]), nil
+}
+
+// archiveFileName 返回当前平台/架构对应的发布资产名。
+func (u *Updater) archiveFileName() string {
+	return fmt.Sprintf("%s-%s-%s%s", types.ProjectName, runtime.GOOS, runtime.GOARCH, archiveExt())
+}
+
+// buildDownloadURL 按打包来源构建下载 URL。
 func (u *Updater) buildDownloadURL(version string) string {
-	fileName := fmt.Sprintf("%s-%s-%s%s", types.ProjectName, runtime.GOOS, runtime.GOARCH, archiveExt())
-	return fmt.Sprintf("%s/-/releases/download/%s/%s", u.repoURL, version, fileName)
+	return u.releaseDownloadURL(version, u.archiveFileName())
 }
 
 // Update 执行更新
@@ -165,7 +397,7 @@ func (u *Updater) updateBinary(archiveURL, targetPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
+	req, err := u.newRequest(ctx, http.MethodGet, archiveURL)
 	if err != nil {
 		return fmt.Errorf("创建下载请求失败: %w", err)
 	}

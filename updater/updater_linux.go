@@ -3,12 +3,14 @@
 package updater
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -78,15 +80,16 @@ func detectInstallType(targetPath string) InstallType {
 	return InstallTypeBinary
 }
 
-// buildPackageURL 构建包下载 URL
-func buildPackageURL(repoURL, version string, installType InstallType) string {
+// buildPackageURL 按打包来源构建安装包下载地址。
+func (u *Updater) buildPackageURL(version string, installType InstallType) string {
+	arch := runtime.GOARCH
 	switch installType {
 	case InstallTypeDeb:
-		return fmt.Sprintf("%s/-/releases/download/%s/%s_amd64.deb", repoURL, version, types.ProjectName)
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s.deb", types.ProjectName, arch))
 	case InstallTypeRpm:
-		return fmt.Sprintf("%s/-/releases/download/%s/%s.x86_64.rpm", repoURL, version, types.ProjectName)
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s.rpm", types.ProjectName, arch))
 	default:
-		return fmt.Sprintf("%s/-/releases/download/%s/%s-linux-amd64%s", repoURL, version, types.ProjectName, binaryExt())
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s%s", types.ProjectName, arch, binaryExt()))
 	}
 }
 
@@ -160,15 +163,22 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 		return fmt.Errorf("获取最新版本失败: %w", err)
 	}
 
-	packageURL := buildPackageURL(u.repoURL, latestVersion, installType)
+	packageURL := u.buildPackageURL(latestVersion, installType)
 
 	fmt.Printf("正在下载 %s 包...\n", map[InstallType]string{
 		InstallTypeDeb: "deb",
 		InstallTypeRpm: "rpm",
 	}[installType])
 
-	// #nosec G107 - packageURL 是程序内部构造的 URL，非用户输入
-	resp, err := http.Get(packageURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	req, err := u.newRequest(ctx, http.MethodGet, packageURL)
+	if err != nil {
+		return fmt.Errorf("创建下载请求失败: %w", err)
+	}
+
+	resp, err := u.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载包失败: %w", err)
 	}
