@@ -77,7 +77,7 @@ jobs:
         with:
           mode: parse
           version: ${{ env.VERSION }}
-          default_nightly: true
+          default_nightly: true # 仅影响空版本：为 true 时空版本等价于显式设置 version: nightly；版本号非空时原样解析，不受该开关影响
           fetch_tags: true
           nightly_fallback: prerelease_or_zero
       - name: 校验版本号与 Tag

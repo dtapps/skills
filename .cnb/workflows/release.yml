@@ -35,7 +35,7 @@
         mode: parse
         # web_trigger 输入框 / api_trigger env 都会注入 version；定时触发为空，由插件推导 nightly。
         version: $version
-        default_nightly: true
+        default_nightly: true # 仅影响空版本：为 true 时空版本等价于显式传 version: nightly；版本号非空时原样解析，不受该开关影响
         fetch_tags: true
         # 无正式版 Tag 时取最大预发布基版本且不 +1；连预发布都没有才用 0.0.0 且不 +1。
         nightly_fallback: prerelease_or_zero
