@@ -54,16 +54,28 @@ go install cnb.cool/dtapp/skills@latest
 macOS / Linux：
 
 ```bash
+# 最新版本（latest）
 curl -fsSL https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.sh | sh
+
+# 指定版本
+curl -fsSL https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.sh | sh -s -- v1.0.21
+# 指定版本（环境变量）
+curl -fsSL https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.sh | DTSKILLS_VERSION=v1.0.21 sh
 ```
 
 Windows（PowerShell）：
 
 ```powershell
+# 最新版本（latest）
 irm https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.ps1 | iex
+
+# 指定版本
+& ([scriptblock]::Create((irm https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.ps1))) v1.0.21
+# 或
+$env:DTSKILLS_VERSION = 'v1.0.21'; irm https://cnb.cool/dtapp/skills/-/git/raw/master/scripts/install.ps1 | iex
 ```
 
-脚本会自动识别系统与架构，下载 CNB 最新发布的压缩包，并安装 `dtskills`：
+脚本会自动识别系统与架构，默认安装 CNB `latest` 版本；指定版本时直接使用该版本的下载地址，并安装 `dtskills`：
 
 - macOS / Linux：`/usr/local/bin/dtskills`（目录不可写时为 `~/.local/bin/dtskills`）
 - Windows：`%LOCALAPPDATA%\Programs\dtskills\dtskills.exe`，并加入用户 PATH
