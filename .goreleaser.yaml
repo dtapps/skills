@@ -44,6 +44,7 @@ builds:
       - -buildvcs=false
     tags:
       - dtskills_release
+      - dtskills_skillhub
     # 与 Makefile 的 LDFLAGS 同口径：版本号 / 提交 / 时间注入 main 包，
     # 项目名注入 types.ProjectName（自升级与目录名都读它）。
     ldflags:

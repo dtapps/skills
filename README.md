@@ -47,7 +47,7 @@ go install cnb.cool/dtapp/skills@latest
 
 二进制会安装到 `$(go env GOPATH)/bin/dtskills`，确保该目录在 `PATH` 中。
 
-通过 `go install` 安装的二进制不包含 `upgrade` 自升级命令；需要自升级请使用一键安装脚本或 Release 包。
+通过 `go install` 安装的二进制不包含 `upgrade` 自升级命令和 `skillhub` 技能下载命令；需要这些功能请使用一键安装脚本或 Release 包。
 
 ### 一键安装脚本
 
@@ -244,6 +244,57 @@ source /etc/bash_completion.d/dtskills
 ```bash
 ./dtskills version
 ```
+
+### 从 SkillHub 安装技能
+
+`skillhub` 从 [SkillHub](https://skillhub.cn) 下载技能包，并安装到各 IDE / CLI 客户端的用户级（全局）技能目录。该命令只在 Release 包和官方安装脚本提供的二进制中启用。
+
+```bash
+# 不传参数：列出默认用户的全部技能（按下载量排序）
+./dtskills skillhub
+
+# 按用户主页地址列出该用户的技能
+./dtskills skillhub https://skillhub.cn/user/user_9ffb774f
+
+# 按技能地址 / @命名空间/技能名 / 技能名搜索
+./dtskills skillhub https://skillhub.cn/indiv-liguangchun/use-cnb-release-version
+./dtskills skillhub @indiv-liguangchun/use-cnb-release-version
+./dtskills skillhub use-cnb-release-version
+```
+
+检索到技能后先选择要下载的技能，再选择安装目标，仅写入用户级（全局）目录。目录按用户主目录解析，macOS、Linux、Windows 使用同一套目标，只是主目录前缀不同：
+
+| 目标                    | macOS / Linux                                | Windows                                                  |
+|-------------------------|----------------------------------------------|----------------------------------------------------------|
+| TRAE IDE（国际版）      | `~/.trae/skills/<name>/SKILL.md`             | `%USERPROFILE%\.trae\skills\<name>\SKILL.md`             |
+| TRAE 国内版 / TraeCN    | `~/.trae-cn/skills/<name>/SKILL.md`          | `%USERPROFILE%\.trae-cn\skills\<name>\SKILL.md`          |
+| TRAE CLI                | `~/.traecli/skills/<name>/SKILL.md`          | `%USERPROFILE%\.traecli\skills\<name>\SKILL.md`          |
+| Qoder                   | `~/.qoder/skills/<name>/SKILL.md`            | `%USERPROFILE%\.qoder\skills\<name>\SKILL.md`            |
+| Qoder 国内版 / Qoder CN | `~/.qoder-cn/skills/<name>/SKILL.md`         | `%USERPROFILE%\.qoder-cn\skills\<name>\SKILL.md`         |
+| QoderWork               | `~/.qoderwork/skills/<name>/SKILL.md`        | `%USERPROFILE%\.qoderwork\skills\<name>\SKILL.md`        |
+| CodeBuddy               | `~/.codebuddy/skills/<name>/SKILL.md`        | `%USERPROFILE%\.codebuddy\skills\<name>\SKILL.md`        |
+| WorkBuddy 国内版        | `~/.workbuddy/skills/<name>/SKILL.md`        | `%USERPROFILE%\.workbuddy\skills\<name>\SKILL.md`        |
+| WorkBuddy 国际版        | `~/.workbuddy-ai/skills/<name>/SKILL.md`     | `%USERPROFILE%\.workbuddy-ai\skills\<name>\SKILL.md`     |
+| Claude Code             | `~/.claude/skills/<name>/SKILL.md`           | `%USERPROFILE%\.claude\skills\<name>\SKILL.md`           |
+| Cursor                  | `~/.cursor/skills/<name>/SKILL.md`           | `%USERPROFILE%\.cursor\skills\<name>\SKILL.md`           |
+| Windsurf                | `~/.codeium/windsurf/skills/<name>/SKILL.md` | `%USERPROFILE%\.codeium\windsurf\skills\<name>\SKILL.md` |
+| Codex                   | `~/.agents/skills/<name>/SKILL.md`           | `%USERPROFILE%\.agents\skills\<name>\SKILL.md`           |
+| Gemini CLI              | `~/.gemini/skills/<name>/SKILL.md`           | `%USERPROFILE%\.gemini\skills\<name>\SKILL.md`           |
+| Google Antigravity      | `~/.gemini/config/skills/<name>/SKILL.md`    | `%USERPROFILE%\.gemini\config\skills\<name>\SKILL.md`    |
+| GitHub Copilot CLI      | `~/.copilot/skills/<name>/SKILL.md`          | `%USERPROFILE%\.copilot\skills\<name>\SKILL.md`          |
+| Qwen Code               | `~/.qwen/skills/<name>/SKILL.md`             | `%USERPROFILE%\.qwen\skills\<name>\SKILL.md`             |
+| OpenClaw                | `~/.openclaw/skills/<name>/SKILL.md`         | `%USERPROFILE%\.openclaw\skills\<name>\SKILL.md`         |
+
+几点说明：
+
+- 默认只列出本机已存在全局目录的客户端；客户端的目录不存在时会被过滤掉，用 `--all` 可显示全部目标。
+- 安装前会检查目标目录是否已有同名技能，已安装时先提示旧版本；安装完成后输出 `v1.0.4 → v1.0.5` 这类版本变化，新安装显示 `新安装 v1.0.5`。
+- `~/.agents/skills` 同时是 Codex、Gemini CLI、Cursor、GitHub Copilot CLI 兼容读取的公共目录，装一次可被多个客户端识别。
+- Windsurf 全局目录是 `~/.codeium/windsurf/skills`，不是 `~/.windsurf`。
+- Google Antigravity 的 `~/.gemini/antigravity/skills` 是旧版兼容路径，当前使用 `~/.gemini/config/skills`。
+- WorkBuddy 国际版目录来自社区实测，官方文档只明确了国内版 `~/.workbuddy/skills`。
+
+Windows 下 `~` 即 `%USERPROFILE%`，安装程序会自动使用当前用户目录。
 
 ### 自升级
 

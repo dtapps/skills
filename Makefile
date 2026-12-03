@@ -437,6 +437,18 @@ crawler-weather-data:
 	DTSKILLS_WORK_DIR=$(DTSKILLS_WORK_DIR) go run . crawler weather-data --city "$(CITY)" --date "$(DATE)" $(MINIFY)
 
 #####################
+
+# SkillHub 下载技能（命令只在发布构建启用，这里显式带 dtskills_skillhub 标签）
+# make skillhub
+# make skillhub ADDR=https://skillhub.cn/user/user_9ffb774f
+# make skillhub ADDR=@indiv-liguangchun/use-cnb-release-version
+.PHONY: skillhub
+skillhub:
+	@echo "[SkillHub] 下载技能..."
+	@mkdir -p $(DTSKILLS_WORK_DIR)
+	DTSKILLS_WORK_DIR=$(DTSKILLS_WORK_DIR) go run -tags=dtskills_skillhub . skillhub $(if $(ADDR),"$(ADDR)",)
+
+#####################
 ## 构建 / 打包 相关
 #####################
 
@@ -553,7 +565,9 @@ format: fetch-scripts format-go format-yaml format-json format-json5 format-sql 
 LINT_ENV = CGO_ENABLED=0
 
 # 定义 Lint 过程中需要激活的 Go Build Tags
-LINT_TAGS = goolm,stdjson
+# dtskills_release：upgrade 等发布包功能
+# dtskills_skillhub：skillhub 技能下载命令
+LINT_TAGS = goolm,stdjson,dtskills_release,dtskills_skillhub
 
 # Lint 扫描的目标平台，默认当前平台；CI 通过 LINT_PLATFORMS=... 覆盖为全平台
 LINT_PLATFORMS ?= $(shell go env GOOS)/$(shell go env GOARCH)
@@ -646,11 +660,11 @@ GO_COVER_TEST_FLAGS = -vet=off
 # 避免任何 make 目标都触发一次包扫描；grep 参数由排除列表生成，加目录不用改命令。
 GO_COVER_EXCLUDE_ARGS = $(foreach d,$(GO_COVER_EXCLUDE),-e '$(d)')
 ifeq ($(strip $(GO_COVER_EXCLUDE)),)
-GO_COVER_PKGS = $$(go list $(GO_COVER_SCAN) | paste -sd, -)
+GO_COVER_PKGS = $$(go list -tags=$(LINT_TAGS) $(GO_COVER_SCAN) | paste -sd, -)
 else
-GO_COVER_PKGS = $$(go list $(GO_COVER_SCAN) | grep -v $(GO_COVER_EXCLUDE_ARGS) | paste -sd, -)
+GO_COVER_PKGS = $$(go list -tags=$(LINT_TAGS) $(GO_COVER_SCAN) | grep -v $(GO_COVER_EXCLUDE_ARGS) | paste -sd, -)
 endif
-GO_COVER_ARGS = $(GO_COVER_TEST_FLAGS) -coverpkg=$(GO_COVER_PKGS) -coverprofile=coverage.out $(GO_COVER_SCAN)
+GO_COVER_ARGS = $(GO_COVER_TEST_FLAGS) -tags=$(LINT_TAGS) -coverpkg=$(GO_COVER_PKGS) -coverprofile=coverage.out $(GO_COVER_SCAN)
 
 # Go 覆盖率（golang 格式）→ coverage.out；CNB 的 testing:coverage 与 Codecov 都读这份
 .PHONY: cover-go

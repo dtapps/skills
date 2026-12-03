@@ -15,11 +15,16 @@ type Option struct {
 // RunMultiSelect 运行多选并返回选中的值
 // 支持全选功能（第一个选项为"[全选]"）
 func RunMultiSelect(message string, options []Option) ([]string, error) {
+	return RunMultiSelectWithLabel(message, "[✓ 全选所有技能]", options)
+}
+
+// RunMultiSelectWithLabel 运行多选，可自定义全选项文案
+func RunMultiSelectWithLabel(message, allLabel string, options []Option) ([]string, error) {
 	var selectedValues []string
 
 	// 添加全选选项
 	allOption := Option{
-		Display: "[✓ 全选所有技能]",
+		Display: allLabel,
 		Value:   "__ALL__",
 	}
 	allOptions := append([]Option{allOption}, options...)
