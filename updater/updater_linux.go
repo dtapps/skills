@@ -173,7 +173,7 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	req, err := u.newRequest(ctx, http.MethodGet, packageURL)
+	req, err := u.newDownloadRequest(ctx, packageURL)
 	if err != nil {
 		return fmt.Errorf("创建下载请求失败: %w", err)
 	}
@@ -187,6 +187,9 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 	}()
 
 	if resp.StatusCode != http.StatusOK {
+		if detail := responseErrorBody(resp); detail != "" {
+			return fmt.Errorf("下载包失败，服务器返回: %d: %s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("下载包失败，服务器返回: %d", resp.StatusCode)
 	}
 

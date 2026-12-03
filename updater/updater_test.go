@@ -8,12 +8,20 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestNew(t *testing.T) {
 	tests := []struct {
@@ -405,4 +413,71 @@ func createTestZip(archivePath string) error {
 	}
 
 	return nil
+}
+
+func TestDownloadRequestOmitsCNBToken(t *testing.T) {
+	oldBuildToken := BuildToken
+	defer func() { BuildToken = oldBuildToken }()
+	BuildToken = "test-token"
+
+	u := New("v1.0.0", "abc123", "")
+	downloadURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
+	req, err := u.newDownloadRequest(context.Background(), downloadURL)
+	if err != nil {
+		t.Fatalf("newDownloadRequest() error: %v", err)
+	}
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Errorf("Authorization = %q, CNB Release 附件不能携带令牌（会返回 400）", got)
+	}
+}
+
+func TestUpdateBinaryDownloadSendsNoCNBToken(t *testing.T) {
+	oldBuildToken := BuildToken
+	defer func() { BuildToken = oldBuildToken }()
+	BuildToken = "test-token"
+
+	u := New("v1.0.0", "abc123", "")
+	var gotAuth string
+	u.httpClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(`{"message":"bad request"}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	err := u.updateBinary("https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz", filepath.Join(t.TempDir(), "dtskills"))
+	if err == nil {
+		t.Fatal("expected download error")
+	}
+	if gotAuth != "" {
+		t.Errorf("下载附件时携带了 Authorization: %q", gotAuth)
+	}
+	if !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "bad request") {
+		t.Errorf("error = %v, want status and body detail", err)
+	}
+}
+
+func TestLiveReleaseAssetDownload(t *testing.T) {
+	if os.Getenv("DTSKILLS_LIVE_DOWNLOAD") != "1" {
+		t.Skip("set DTSKILLS_LIVE_DOWNLOAD=1 to hit cnb.cool")
+	}
+	u := New("v1.0.0", "abc123", "")
+	archiveURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.21-rc.4/dtskills-darwin-arm64.tar.gz"
+	req, err := u.newDownloadRequest(context.Background(), archiveURL)
+	if err != nil {
+		t.Fatalf("newDownloadRequest() error: %v", err)
+	}
+	resp, err := u.httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("download error: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
 }

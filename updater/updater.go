@@ -133,6 +133,25 @@ func (u *Updater) newRequest(ctx context.Context, method, rawURL string) (*http.
 	return req, nil
 }
 
+// newDownloadRequest 创建发布附件下载请求。
+// CNB 的 Release 附件地址本身是公开资源，请求带上 Authorization 会被网关直接拒绝（HTTP 400），
+// 因此下载附件时不附带令牌；Release 列表等 OpenAPI 请求仍走 newRequest。
+func (u *Updater) newDownloadRequest(ctx context.Context, rawURL string) (*http.Request, error) {
+	return http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+}
+
+// responseErrorBody 读取错误响应体，便于定位下载失败原因。
+func responseErrorBody(resp *http.Response) string {
+	if resp == nil || resp.Body == nil {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(body))
+}
+
 // shouldSendCNBToken 只在目标是 CNB 站点时附带构建时注入的令牌。
 // 测试会把 cnbAPIBaseURL 换成 httptest 地址，因此也放行该地址。
 func (u *Updater) shouldSendCNBToken(rawURL string) bool {
@@ -399,7 +418,7 @@ func (u *Updater) updateBinary(archiveURL, targetPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	req, err := u.newRequest(ctx, http.MethodGet, archiveURL)
+	req, err := u.newDownloadRequest(ctx, archiveURL)
 	if err != nil {
 		return fmt.Errorf("创建下载请求失败: %w", err)
 	}
@@ -413,6 +432,9 @@ func (u *Updater) updateBinary(archiveURL, targetPath string) error {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
+		if detail := responseErrorBody(resp); detail != "" {
+			return fmt.Errorf("下载失败，服务器返回: %d: %s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("下载失败，服务器返回: %d", resp.StatusCode)
 	}
 

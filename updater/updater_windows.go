@@ -143,7 +143,7 @@ func (u *Updater) updateWithMSI(targetPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	req, err := u.newRequest(ctx, http.MethodGet, msiURL)
+	req, err := u.newDownloadRequest(ctx, msiURL)
 	if err != nil {
 		return fmt.Errorf("创建下载请求失败: %w", err)
 	}
@@ -157,6 +157,9 @@ func (u *Updater) updateWithMSI(targetPath string) error {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
+		if detail := responseErrorBody(resp); detail != "" {
+			return fmt.Errorf("下载 MSI 失败，服务器返回: %d: %s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("下载 MSI 失败，服务器返回: %d", resp.StatusCode)
 	}
 
