@@ -42,6 +42,8 @@ builds:
       - -trimpath
       # 容器内 git 可能因 dubious ownership 不可用，不依赖 VCS 盖章。
       - -buildvcs=false
+    tags:
+      - dtskills_release
     # 与 Makefile 的 LDFLAGS 同口径：版本号 / 提交 / 时间注入 main 包，
     # 项目名注入 types.ProjectName（自升级与目录名都读它）。
     ldflags:

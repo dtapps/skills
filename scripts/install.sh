@@ -70,6 +70,7 @@ else
 fi
 
 echo "✓ 已安装: $install_dir/${PROJECT}"
+"$install_dir/${PROJECT}" version
 case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) echo "请将 $install_dir 加入 PATH，然后重新打开终端" ;;

@@ -1,4 +1,4 @@
-//go:build linux
+//go:build dtskills_release && linux
 
 package updater
 

@@ -1,3 +1,5 @@
+//go:build dtskills_release
+
 package updater
 
 import (

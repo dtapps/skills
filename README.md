@@ -39,6 +39,16 @@ make build
 make build-all
 ```
 
+### 使用 go install
+
+```bash
+go install cnb.cool/dtapp/skills@latest
+```
+
+二进制会安装到 `$(go env GOPATH)/bin/dtskills`，确保该目录在 `PATH` 中。
+
+通过 `go install` 安装的二进制不包含 `upgrade` 自升级命令；需要自升级请使用一键安装脚本或 Release 包。
+
 ### 一键安装脚本
 
 macOS / Linux：

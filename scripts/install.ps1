@@ -37,6 +37,7 @@ try {
     }
 
     Write-Host "✓ 已安装: $target"
+    & $target version
     Write-Host '重新打开 PowerShell 后运行: dtskills version'
 } finally {
     if (Test-Path $tmpDir) {
