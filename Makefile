@@ -685,7 +685,7 @@ junit-go:
 .PHONY: cover-go-cobertura
 cover-go-cobertura: cover-go
 	@echo "[Coverage] coverage.out → coverage.xml（Cobertura）"
-	gocover-cobertura -by-files -strict < coverage.out > coverage.xml
+	GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=$(LINT_TAGS)" gocover-cobertura -by-files -strict < coverage.out > coverage.xml
 
 #####################
 ## 同步 相关
