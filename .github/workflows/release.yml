@@ -268,7 +268,7 @@ jobs:
       # 下载产物已放在 release/，仓库地址、下载地址与提交链接由 Action 自动推导。
       - name: 生成 Release 正文
         id: release_body
-        uses: dtapps/release-changelog-action@v1.0.8
+        uses: dtapps/release-changelog-action@v1.0.9
         with:
           mode: release
           version: ${{ needs.prepare.outputs.interior_version }}
