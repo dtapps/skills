@@ -24,6 +24,21 @@
 #
 # 「是不是预发布」不接受人工勾选，只看版本号后缀：布尔输入会和版本号打架。
 #
+# release-version-action 的输出全部纳入流水线，不做「解析了但没人用」的字段：
+#   tag          -> Git Tag / Release tag_name：validate 输入、GoReleaser 的 GORELEASER_CURRENT_TAG、
+#                   Release 正文 version、公告 version、CNB 同步与通知的链接 Tag、Release 标题主干。
+#   version      -> 去掉 v/V 前缀的包版本号：校验 version_pkg / version_base 的一致性，
+#                   写入 Release 正文与通知；产物文件名保持 dtskills-<os>-<arch>，供自升级按 tag 下载。
+#   prerelease   -> true/false：与 version_type / channel 交叉校验，决定 Release 的 prerelease 勾选与通知文案。
+#   version_type -> 正式版 / 预发布：直接生成 Release 标题的中文标签与正文分类，不靠后缀二次猜测。
+#   channel      -> stable/rc/beta/alpha/nightly：渠道标签；nightly 跳过 Discussions 公告
+#                   （本平台的 release-announce-action 没有 CNB 插件的 skip_versions 参数）。
+#   version_base -> 三段数字基版本：校验 version 前缀，并在 Release 正文 / 通知里给出包管理器基版本。
+#   version_pkg  -> 把 - 换成 ~ 的打包版本：与 version 交叉校验，写入 Release 正文 / 通知的包管理器口径；
+#                   ~ 仅用于版本说明，不进产物文件名（文件名改变会破坏自升级下载）。
+# 其余输出：pre_note（版本摘要）、commit / head_commit / commit_full / commit_short（提交元数据）、
+# nightly_base（自动推导的 nightly 基版本）同样透传到日志、正文或构建环境。
+#
 # https://github.com/actions/runner-images
 # https://github.com/actions/checkout
 # https://github.com/actions/cache
@@ -61,9 +76,21 @@ jobs:
       # 定时触发没有 inputs，等价于手动填 nightly。
       VERSION: ${{ github.event_name == 'schedule' && 'nightly' || inputs.version }}
     outputs:
+      # parse 的输出全量透传：下游按「七个核心字段 + 提交/摘要元数据」分别消费，
+      # 具体用途见文件头的映射说明。validate 只负责卡门禁，不产生发布所需字段。
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
+      version_type: ${{ steps.resolve.outputs.version_type }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      version_base: ${{ steps.resolve.outputs.version_base }}
+      version_pkg: ${{ steps.resolve.outputs.version_pkg }}
+      pre_note: ${{ steps.resolve.outputs.pre_note }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      head_commit: ${{ steps.resolve.outputs.head_commit }}
+      commit_full: ${{ steps.resolve.outputs.commit_full }}
+      commit_short: ${{ steps.resolve.outputs.commit_short }}
+      nightly_base: ${{ steps.resolve.outputs.nightly_base }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -93,10 +120,17 @@ jobs:
     container:
       image: ghcr.io/dtapps/golang:latest
     outputs:
+      # 下游 job 只认这里的输出，不再各自回看 version-gate；字段含义与文件头映射一致。
       interior_version: ${{ steps.gen.outputs.interior_version }}
       interior_version_bare: ${{ steps.gen.outputs.interior_version_bare }}
       interior_release_title: ${{ steps.gen.outputs.interior_release_title }}
       pre_release: ${{ steps.gen.outputs.pre_release }}
+      version_type: ${{ steps.gen.outputs.version_type }}
+      channel: ${{ steps.gen.outputs.channel }}
+      version_base: ${{ steps.gen.outputs.version_base }}
+      version_pkg: ${{ steps.gen.outputs.version_pkg }}
+      pre_note: ${{ steps.gen.outputs.pre_note }}
+      announce_skip: ${{ steps.gen.outputs.announce_skip }}
       build_time: ${{ steps.gen.outputs.build_time }}
       git_commit: ${{ steps.gen.outputs.git_commit }}
       git_commit_full: ${{ steps.gen.outputs.git_commit_full }}
@@ -129,35 +163,114 @@ jobs:
           else
             echo "⚠️ 容器内 git 仍不可用。"
           fi
-      # 版本号与 Tag 校验已由 version-gate 完成；这里只把门禁输出整理成后续 job 共用的元数据。
+      # 版本号与 Tag 校验已由 version-gate 完成；这里校验七个字段的自洽性，
+      # 并派生下游 job 共用的标题、公告跳过标记、提交元数据。
       - name: 汇总版本元数据
         id: gen
         shell: bash
         env:
-          TAG: ${{ needs.version-gate.outputs.tag }}
-          VERSION: ${{ needs.version-gate.outputs.version }}
-          PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          TAG: ${{ needs['version-gate'].outputs.tag }}
+          VERSION: ${{ needs['version-gate'].outputs.version }}
+          PRERELEASE: ${{ needs['version-gate'].outputs.prerelease }}
+          VERSION_TYPE: ${{ needs['version-gate'].outputs.version_type }}
+          CHANNEL: ${{ needs['version-gate'].outputs.channel }}
+          VERSION_BASE: ${{ needs['version-gate'].outputs.version_base }}
+          VERSION_PKG: ${{ needs['version-gate'].outputs.version_pkg }}
+          PRE_NOTE: ${{ needs['version-gate'].outputs.pre_note }}
+          COMMIT_INPUT: ${{ needs['version-gate'].outputs.commit }}
+          HEAD_COMMIT: ${{ needs['version-gate'].outputs.head_commit }}
+          COMMIT_FULL: ${{ needs['version-gate'].outputs.commit_full }}
+          COMMIT_SHORT: ${{ needs['version-gate'].outputs.commit_short }}
+          NIGHTLY_BASE: ${{ needs['version-gate'].outputs.nightly_base }}
         run: |
           set -euo pipefail
-          : "${TAG:?版本门禁未输出 tag}"
-          : "${VERSION:?版本门禁未输出 version}"
+
+          # 七个核心字段缺一不可；少一个说明 Action 契约变了，宁可停发布也不要带着半成品版本往下走。
+          for pair in \
+            "tag:${TAG}" \
+            "version:${VERSION}" \
+            "prerelease:${PRERELEASE}" \
+            "version_type:${VERSION_TYPE}" \
+            "channel:${CHANNEL}" \
+            "version_base:${VERSION_BASE}" \
+            "version_pkg:${VERSION_PKG}"; do
+            key=${pair%%:*}
+            val=${pair#*:}
+            [ -n "$val" ] || { echo "❌ 版本参数 ${key} 为空，终止发布" >&2; exit 1; }
+          done
+
           case "${PRERELEASE}" in
-            true) SUFFIX=' (预发布)' ;;
-            false) SUFFIX='' ;;
-            *) echo "❌ 非法预发布标记: ${PRERELEASE}" >&2; exit 1 ;;
+            true|false) ;;
+            *) echo "❌ 非法 prerelease: ${PRERELEASE}" >&2; exit 1 ;;
+          esac
+          case "${CHANNEL}" in
+            stable|rc|beta|alpha|nightly) ;;
+            *) echo "❌ 非法 channel: ${CHANNEL}" >&2; exit 1 ;;
+          esac
+          if [ "${PRERELEASE}" = "true" ]; then
+            [ "${VERSION_TYPE}" = "预发布" ] || { echo "❌ prerelease=true 但 version_type=${VERSION_TYPE}" >&2; exit 1; }
+            [ "${CHANNEL}" != "stable" ] || { echo "❌ prerelease=true 但 channel=stable" >&2; exit 1; }
+          else
+            [ "${VERSION_TYPE}" = "正式版" ] || { echo "❌ prerelease=false 但 version_type=${VERSION_TYPE}" >&2; exit 1; }
+            [ "${CHANNEL}" = "stable" ] || { echo "❌ channel=${CHANNEL} 但版本被判定为正式版" >&2; exit 1; }
+          fi
+
+          # version_pkg 必须等于 version 把 '-' 换成 '~'（如 1.2.3-rc.1 -> 1.2.3~rc.1）。
+          want_pkg=$(printf '%s' "${VERSION}" | tr '-' '~')
+          [ "${VERSION_PKG}" = "${want_pkg}" ] || {
+            echo "❌ version_pkg=${VERSION_PKG} 与 version=${VERSION} 不一致（期望 ${want_pkg}）" >&2
+            exit 1
+          }
+          # version_base 必须是三段数字，且是 version 的基版本前缀。
+          case "${VERSION_BASE}" in
+            *.*.*) ;;
+            *) echo "❌ version_base 不是三段数字: ${VERSION_BASE}" >&2; exit 1 ;;
+          esac
+          case "${VERSION}" in
+            "${VERSION_BASE}"|"${VERSION_BASE}"-*|"${VERSION_BASE}"+*) ;;
+            *) echo "❌ version=${VERSION} 不以 version_base=${VERSION_BASE} 开头" >&2; exit 1 ;;
           esac
 
-          # 标题统一带项目名前缀（与 CNB 的 .cnb/workflows/release.yml 同口径，改名字两边一起改）
-          PROJECT_NAME="dtSkill"
+          # 标题直接消费 version_type / channel，不再从 tag 后缀二次猜测。
+          # 标题统一带项目名前缀（与 CNB 的 .cnb/workflows/release.yml 同口径，改名字两边一起改）。
+          if [ "${PRERELEASE}" = "true" ]; then
+            RELEASE_TITLE="dtSkill ${TAG} (${VERSION_TYPE} · ${CHANNEL})"
+          else
+            RELEASE_TITLE="dtSkill ${TAG}"
+          fi
+          # nightly 跳过公告由 channel 派生，在 announce job 的 if 条件里生效。
+          ANNOUNCE_SKIP=''
+          if [ "${CHANNEL}" = "nightly" ]; then
+            ANNOUNCE_SKIP='nightly'
+          fi
+
+          # commit_full 是 40 位 SHA，缺失时回退 head_commit；两者都是门禁输出。
+          CHANGELOG_COMMIT="${COMMIT_FULL:-${HEAD_COMMIT:-}}"
+          GIT_COMMIT_FULL="${CHANGELOG_COMMIT:-$(git rev-parse HEAD)}"
+          GIT_COMMIT="${COMMIT_SHORT:-$(git rev-parse --short HEAD)}"
+
           {
             echo "interior_version=${TAG}"
             echo "interior_version_bare=${VERSION}"
-            echo "interior_release_title=${PROJECT_NAME} ${TAG}${SUFFIX}"
+            echo "interior_release_title=${RELEASE_TITLE}"
             echo "pre_release=${PRERELEASE}"
+            echo "version_type=${VERSION_TYPE}"
+            echo "channel=${CHANNEL}"
+            echo "version_base=${VERSION_BASE}"
+            echo "version_pkg=${VERSION_PKG}"
+            echo "pre_note=${PRE_NOTE}"
+            echo "announce_skip=${ANNOUNCE_SKIP}"
             echo "build_time=$(bash scripts/get-build-time.sh)"
-            echo "git_commit=$(git rev-parse --short HEAD)"
-            echo "git_commit_full=$(git rev-parse HEAD)"
+            echo "git_commit=${GIT_COMMIT}"
+            echo "git_commit_full=${GIT_COMMIT_FULL}"
           } >> "$GITHUB_OUTPUT"
+
+          echo "版本摘要: ${PRE_NOTE:-${TAG}}"
+          echo "tag=${TAG} version=${VERSION} prerelease=${PRERELEASE} version_type=${VERSION_TYPE} channel=${CHANNEL} version_base=${VERSION_BASE} version_pkg=${VERSION_PKG}"
+          echo "上游 commit 输入: ${COMMIT_INPUT:-（空）}（head=${HEAD_COMMIT:-（空）}, short=${COMMIT_SHORT:-（空）}）"
+          if [ -n "${NIGHTLY_BASE}" ]; then
+            echo "nightly 基版本: ${NIGHTLY_BASE}"
+          fi
   # 构建全平台二进制并压缩（linux/windows/darwin × amd64/arm64）。
   # 纯 Go 项目，没有前端依赖与前端构建步骤。
   build:
@@ -218,7 +331,16 @@ jobs:
       - name: 构建所有平台产物
         shell: bash
         env:
+          # VERSION 经 Makefile 变成 GORELEASER_CURRENT_TAG（tag 决定包版本）；
+          # DTSKILLS_* 把七个字段全部导出给构建进程，GoReleaser 可用 .Env.DTSKILLS_* 读取。
           VERSION: ${{ needs.prepare.outputs.interior_version }}
+          DTSKILLS_VERSION_TAG: ${{ needs.prepare.outputs.interior_version }}
+          DTSKILLS_VERSION_BARE: ${{ needs.prepare.outputs.interior_version_bare }}
+          DTSKILLS_PRERELEASE: ${{ needs.prepare.outputs.pre_release }}
+          DTSKILLS_VERSION_TYPE: ${{ needs.prepare.outputs.version_type }}
+          DTSKILLS_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          DTSKILLS_VERSION_BASE: ${{ needs.prepare.outputs.version_base }}
+          DTSKILLS_VERSION_PKG: ${{ needs.prepare.outputs.version_pkg }}
         run: VERSION="${VERSION}" DTSKILLS_BUILD_SOURCE=github make goreleaser-release
       - name: 上传产物
         uses: actions/upload-artifact@v7
@@ -242,6 +364,15 @@ jobs:
     runs-on: ubuntu-26.04
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Release 正文要落全七个字段；用 env 传值，避免把输出直接拼进 run 脚本。
+      TAG: ${{ needs.prepare.outputs.interior_version }}
+      VERSION: ${{ needs.prepare.outputs.interior_version_bare }}
+      PRERELEASE: ${{ needs.prepare.outputs.pre_release }}
+      VERSION_TYPE: ${{ needs.prepare.outputs.version_type }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      VERSION_BASE: ${{ needs.prepare.outputs.version_base }}
+      VERSION_PKG: ${{ needs.prepare.outputs.version_pkg }}
+      PRE_NOTE: ${{ needs.prepare.outputs.pre_note }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -281,6 +412,27 @@ jobs:
           stable_url: https://github.com/${{ github.repository }}/releases/latest
           fetch_tags: true
           fetch_history: true
+      # 把七个版本字段原样写进 Release 正文：tag/version 给人看，
+      # prerelease/version_type/channel 说明渠道，version_base/version_pkg 对应包管理器口径。
+      # 只追加文字，不动附件文件名，自升级下载的 dtskills-<os>-<arch> 命名保持不变。
+      - name: 补充版本元数据到正文
+        shell: bash
+        env:
+          BODY_FILE: ${{ steps.release_body.outputs.body_file }}
+        run: |
+          set -euo pipefail
+          : "${BODY_FILE:?正文文件路径为空}"
+          {
+            printf '\n## 版本信息\n\n'
+            printf -- "- Git Tag: \`%s\`\n" "$TAG"
+            printf -- "- 版本号: \`%s\`\n" "$VERSION"
+            printf -- "- 预发布: \`%s\`\n" "$PRERELEASE"
+            printf -- '- 版本类型: %s\n' "$VERSION_TYPE"
+            printf -- "- 渠道: \`%s\`\n" "$CHANNEL"
+            printf -- "- 基版本: \`%s\`\n" "$VERSION_BASE"
+            printf -- "- 打包版本: \`%s\`\n" "$VERSION_PKG"
+            printf -- '- 摘要: %s\n' "${PRE_NOTE:-$TAG}"
+          } >> "$BODY_FILE"
       - name: 发布 Release
         uses: softprops/action-gh-release@v3
         with:
@@ -296,13 +448,16 @@ jobs:
   announce:
     name: 发布发版公告
     runs-on: ubuntu-26.04
-    needs: [version-gate, release]
+    needs: [version-gate, prepare, release]
     continue-on-error: true
+    # GitHub 的 release-announce-action 没有 CNB 插件的 skip_versions 参数；
+    # 由 prepare 从 channel 派生 announce_skip，在这里消费（与 CNB 的 ANNOUNCE_SKIP=nightly 同口径）。
+    if: ${{ needs.prepare.outputs.announce_skip != 'nightly' }}
     permissions:
       contents: read
       discussions: write
     env:
-      VERSION: ${{ needs['version-gate'].outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.interior_version }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -327,7 +482,7 @@ jobs:
           previous_tag: ${{ steps.changelog.outputs.previous_tag }} # 上一个对比 tag；通常取 release-changelog 的 `previous_tag` 输出
           body_file: ${{ steps.changelog.outputs.body_file }} # 公告正文文件；通常取 release-changelog 的 `body_file` 输出
           category: General # `discussions` 模式的讨论分类名
-          skip_versions: nightly # 逗号分隔的版本跳过正则；版本命中任一则跳过公告（正常退出不报错），如 `nightly`
+          # 本 Action 没有 skip_versions 参数；nightly 的跳过由 job 的 if（channel 派生）完成。
   # GitHub Release 发布成功后，调用 CNB Open API 触发主平台的 api_trigger_release。
   # CNB 仍从源码构建，不从 GitHub 搬产物；只传 version，预发布由 CNB 侧按后缀判定。
   # secret：SYNC_CNB_TOKEN —— CNB 个人访问令牌（repo 读写），未配置则跳过。
@@ -340,6 +495,8 @@ jobs:
       CNB_TOKEN: ${{ secrets.SYNC_CNB_TOKEN }}
       VERSION: ${{ needs.prepare.outputs.interior_version }}
       PRERELEASE: ${{ needs.prepare.outputs.pre_release }}
+      VERSION_TYPE: ${{ needs.prepare.outputs.version_type }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
     steps:
       - name: 触发 CNB 发布流水线
         id: trigger
@@ -352,11 +509,11 @@ jobs:
           BRANCH="master"       # api_trigger_release 只配在 master 下
           EVENT="api_trigger_release"
           if [ "${PRERELEASE}" = "true" ]; then
-            TITLE="GitHub 预发布同步 ${VERSION}"
+            TITLE="GitHub ${VERSION_TYPE}同步（${CHANNEL}） ${VERSION}"
           else
             TITLE="GitHub 正式发版同步 ${VERSION}"
           fi
-          echo "触发 CNB 流水线: ${REPO} / ${EVENT} (branch=${BRANCH}, version=${VERSION})"
+          echo "触发 CNB 流水线: ${REPO} / ${EVENT} (branch=${BRANCH}, version=${VERSION}, channel=${CHANNEL})"
 
           # 只传 version：CNB 侧的版本门禁按后缀判定预发布并校验 Tag。
           HTTP=$(curl -s -o /tmp/cnb_trigger.json -w "%{http_code}" -X POST \
@@ -403,11 +560,19 @@ jobs:
     env:
       SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
       PRERELEASE: ${{ needs.prepare.outputs.pre_release }}
+      VERSION_TYPE: ${{ needs.prepare.outputs.version_type }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      VERSION_BASE: ${{ needs.prepare.outputs.version_base }}
+      VERSION_PKG: ${{ needs.prepare.outputs.version_pkg }}
     steps:
       - name: 发送 ServerChan3 通知
         if: ${{ env.SERVERCHAN_SENDKEY != '' }}
         env:
           SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          VERSION: ${{ needs.prepare.outputs.interior_version_bare }}
+          TAG: ${{ needs.prepare.outputs.interior_version }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          GIT_COMMIT: ${{ needs.prepare.outputs.git_commit }}
         shell: bash
         run: |
           # 支持两种 ServerChan3 key：
@@ -422,9 +587,7 @@ jobs:
           # URL 含 sendkey（密钥），禁止整体打印，仅打印域名避免日志泄露密钥
           echo "推送 ServerChan3 通知: ${URL%%/*}"
 
-          VERSION="${{ needs.prepare.outputs.interior_version_bare }}"
-          TAG="${{ needs.prepare.outputs.interior_version }}"
-          BUILD_TIME="${{ needs.prepare.outputs.build_time }}"
+          # VERSION / TAG / BUILD_TIME / GIT_COMMIT 由 step env 注入，避免表达式直接拼进脚本。
           # BUILD_TIME 是 UTC ISO8601（...Z）：显示 UTC+8 必须换时区，
           # `date -d "$BT" -u` 只是按 UTC 格式化同一时刻，不能再标成 UTC+8。
           BUILD_TIME_CN=$(TZ=Asia/Shanghai date -d "${BUILD_TIME}" +'%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
@@ -448,15 +611,19 @@ jobs:
             esac
           }
 
-          TITLE="dtSkill ${TAG} 构建完成"
-          TAGS="dtSkill|stable"
+          # 标题 / 标签直接消费 version_type 与 channel，不再写死 stable / 预发布。
+          TITLE="dtSkill ${TAG} (${VERSION_TYPE}) 构建完成"
+          TAGS="dtSkill|${CHANNEL}"
           if [ "${PRERELEASE}" = "true" ]; then
-            TITLE="dtSkill ${TAG} (预发布) 构建完成"
-            TAGS="dtSkill|prerelease"
+            TAGS="dtSkill|prerelease|${CHANNEL}"
           fi
           DESP="**版本**: \`${VERSION}\`  "$'\n'
+          DESP="${DESP}**版本类型**: ${VERSION_TYPE}  "$'\n'
+          DESP="${DESP}**渠道**: \`${CHANNEL}\`  "$'\n'
+          DESP="${DESP}**基版本**: \`${VERSION_BASE}\`  "$'\n'
+          DESP="${DESP}**打包版本**: \`${VERSION_PKG}\`  "$'\n'
           DESP="${DESP}**构建时间**: ${BUILD_TIME_CN}  "$'\n'
-          DESP="${DESP}**Git 提交**: ${{ needs.prepare.outputs.git_commit }}  "$'\n'
+          DESP="${DESP}**Git 提交**: ${GIT_COMMIT}  "$'\n'
           DESP="${DESP}**GitHub Release**: [${TAG}](${GH_RELEASE_URL})  "$'\n'
           DESP="${DESP}**CNB Release**: [${TAG}](${CNB_RELEASE_URL})  "$'\n'
           DESP="${DESP}**平台触发**: CNB $(sync_state "${{ needs['sync-cnb'].outputs.status }}")"

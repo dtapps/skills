@@ -21,6 +21,19 @@
 # 「是不是预发布」不接受人工勾选，只看版本号后缀：布尔输入会和版本号打架。
 # 以 . 开头的顶层 key 只是锚点定义，不会被 CNB 当成分支。
 #
+# release-version 的输出全部纳入流水线，不做「解析了但没人用」的字段：
+#   tag          -> Git Tag / Release 版本号：validate 输入、git:release tag、正文 version、
+#                   公告 version、GoReleaser 的 GORELEASER_CURRENT_TAG、Release 标题主干。
+#   version      -> 去掉 v/V 前缀：校验 version_pkg/version_base 的一致性、写入版本元数据正文。
+#   prerelease   -> true/false：拆成两个互斥 git:release stage 的布尔值，并做交叉校验。
+#   version_type -> 正式版 / 预发布：直接生成 Release 标题的中文标签与正文分类。
+#   channel      -> stable/rc/beta/alpha/nightly：渠道标签、nightly 公告跳过、正文渠道行。
+#   version_base -> 三段数字基版本：校验 version 前缀，并在 Release 正文里给出包管理器基版本。
+#   version_pkg  -> 用 ~ 替换 - 的打包版本：与 version 交叉校验，写入 Release 正文；
+#                   压缩包文件名保持不变（自升级按 dtskills-<os>-<arch> 下载），~ 仅用于版本说明。
+# 其余输出：pre_note（版本摘要）、commit / head_commit / commit_full / commit_short（提交元数据）、
+# nightly_base（自动推导的 nightly 基版本）同样透传并落到日志、正文或构建环境。
+#
 # 版本门禁：每个发布事件先跑这条 pipeline，解析版本号并校验 Tag；
 # 成功后用 cnb:resolve 通知发布 pipeline。resolve/await 只能写在 stages 中，
 # key 在同一个事件内配对，门禁失败时不发通知，等待方会被死锁检测判失败。
@@ -40,8 +53,20 @@
         # 无正式版 Tag 时取最大预发布基版本且不 +1；连预发布都没有才用 0.0.0 且不 +1。
         nightly_fallback: prerelease_or_zero
       exports:
+        # 插件输出全量导出；cnb:resolve 会把它们原样带到发布 pipeline。
         tag: INTERIOR_VERSION
+        version: INTERIOR_VERSION_BARE
         prerelease: INTERIOR_PRERELEASE
+        version_type: INTERIOR_VERSION_TYPE
+        channel: INTERIOR_CHANNEL
+        version_base: INTERIOR_VERSION_BASE
+        version_pkg: INTERIOR_VERSION_PKG
+        pre_note: INTERIOR_PRE_NOTE
+        commit: INTERIOR_COMMIT_INPUT
+        head_commit: INTERIOR_HEAD_COMMIT
+        commit_full: INTERIOR_COMMIT_FULL
+        commit_short: INTERIOR_COMMIT_SHORT
+        nightly_base: INTERIOR_NIGHTLY_BASE
     - name: 校验版本号与 Tag
       image: docker.cnb.cool/dtapp/plugins/release-version:latest
       settings:
@@ -56,9 +81,21 @@
       type: cnb:resolve
       options:
         key: release-version-gate
+        # 这里不放行的字段，发布 pipeline 一律拿不到；data 的 key 与 await exports 的 key 配对。
         data:
-          version: $INTERIOR_VERSION
+          tag: $INTERIOR_VERSION
+          version: $INTERIOR_VERSION_BARE
           prerelease: $INTERIOR_PRERELEASE
+          version_type: $INTERIOR_VERSION_TYPE
+          channel: $INTERIOR_CHANNEL
+          version_base: $INTERIOR_VERSION_BASE
+          version_pkg: $INTERIOR_VERSION_PKG
+          pre_note: $INTERIOR_PRE_NOTE
+          commit: $INTERIOR_COMMIT_INPUT
+          head_commit: $INTERIOR_HEAD_COMMIT
+          commit_full: $INTERIOR_COMMIT_FULL
+          commit_short: $INTERIOR_COMMIT_SHORT
+          nightly_base: $INTERIOR_NIGHTLY_BASE
 .trigger_release: &trigger_release
   name: 发布
   runner:
@@ -86,8 +123,115 @@
       options:
         key: release-version-gate
       exports:
-        version: INTERIOR_VERSION
+        tag: INTERIOR_VERSION
+        version: INTERIOR_VERSION_BARE
         prerelease: INTERIOR_PRERELEASE
+        version_type: INTERIOR_VERSION_TYPE
+        channel: INTERIOR_CHANNEL
+        version_base: INTERIOR_VERSION_BASE
+        version_pkg: INTERIOR_VERSION_PKG
+        pre_note: INTERIOR_PRE_NOTE
+        commit: INTERIOR_COMMIT_INPUT
+        head_commit: INTERIOR_HEAD_COMMIT
+        commit_full: INTERIOR_COMMIT_FULL
+        commit_short: INTERIOR_COMMIT_SHORT
+        nightly_base: INTERIOR_NIGHTLY_BASE
+    # 把插件输出做一次自洽性校验，并派生所有下游要用的值。
+    # 跨 stage 的 shell 变量必须用 ##[set-output]，export 只在当前 stage 有效。
+    - name: 汇总版本元数据
+      script: |
+        set -eu
+
+        # 七个核心字段缺一不可；少一个说明插件契约变了，宁可停发布也不要带着半成品版本往下走。
+        for pair in \
+          "tag:$INTERIOR_VERSION" \
+          "version:$INTERIOR_VERSION_BARE" \
+          "prerelease:$INTERIOR_PRERELEASE" \
+          "version_type:$INTERIOR_VERSION_TYPE" \
+          "channel:$INTERIOR_CHANNEL" \
+          "version_base:$INTERIOR_VERSION_BASE" \
+          "version_pkg:$INTERIOR_VERSION_PKG"; do
+          key=${pair%%:*}
+          val=${pair#*:}
+          [ -n "$val" ] || { printf '版本参数 %s 为空，终止发布\n' "$key" >&2; exit 1; }
+        done
+
+        case "$INTERIOR_PRERELEASE" in
+          true|false) ;;
+          *) printf '非法 prerelease: %s\n' "$INTERIOR_PRERELEASE" >&2; exit 1 ;;
+        esac
+        case "$INTERIOR_CHANNEL" in
+          stable|rc|beta|alpha|nightly) ;;
+          *) printf '非法 channel: %s\n' "$INTERIOR_CHANNEL" >&2; exit 1 ;;
+        esac
+        if [ "$INTERIOR_PRERELEASE" = "true" ]; then
+          [ "$INTERIOR_VERSION_TYPE" = "预发布" ] || { printf 'prerelease=true 但 version_type=%s\n' "$INTERIOR_VERSION_TYPE" >&2; exit 1; }
+          [ "$INTERIOR_CHANNEL" != "stable" ] || { printf 'prerelease=true 但 channel=stable\n' >&2; exit 1; }
+        else
+          [ "$INTERIOR_VERSION_TYPE" = "正式版" ] || { printf 'prerelease=false 但 version_type=%s\n' "$INTERIOR_VERSION_TYPE" >&2; exit 1; }
+          [ "$INTERIOR_CHANNEL" = "stable" ] || { printf 'channel=%s 但版本被判定为正式版\n' "$INTERIOR_CHANNEL" >&2; exit 1; }
+        fi
+
+        # version_pkg 必须等于 version 把 '-' 换成 '~'（如 1.2.3-rc.1 -> 1.2.3~rc.1）。
+        want_pkg=$(printf '%s' "$INTERIOR_VERSION_BARE" | tr '-' '~')
+        [ "$INTERIOR_VERSION_PKG" = "$want_pkg" ] || {
+          printf 'version_pkg=%s 与 version=%s 不一致（期望 %s）\n' \
+            "$INTERIOR_VERSION_PKG" "$INTERIOR_VERSION_BARE" "$want_pkg" >&2
+          exit 1
+        }
+        # version_base 必须是三段数字，且是 version 的基版本前缀。
+        case "$INTERIOR_VERSION_BASE" in
+          *.*.*) ;;
+          *) printf 'version_base 不是三段数字: %s\n' "$INTERIOR_VERSION_BASE" >&2; exit 1 ;;
+        esac
+        case "$INTERIOR_VERSION_BARE" in
+          "$INTERIOR_VERSION_BASE"|"$INTERIOR_VERSION_BASE"-*|"$INTERIOR_VERSION_BASE"+*) ;;
+          *) printf 'version=%s 不以 version_base=%s 开头\n' "$INTERIOR_VERSION_BARE" "$INTERIOR_VERSION_BASE" >&2; exit 1 ;;
+        esac
+
+        # 标题直接消费 version_type / channel，不再从 tag 后缀二次猜测。
+        if [ "$INTERIOR_PRERELEASE" = "true" ]; then
+          RELEASE_TITLE="dtSkill ${INTERIOR_VERSION} (${INTERIOR_VERSION_TYPE} · ${INTERIOR_CHANNEL})"
+        else
+          RELEASE_TITLE="dtSkill ${INTERIOR_VERSION}"
+        fi
+        # 公告跳过由 channel 决定，而不是写死版本号正则；其它渠道留空表示不跳过。
+        ANNOUNCE_SKIP=''
+        if [ "$INTERIOR_CHANNEL" = "nightly" ]; then
+          ANNOUNCE_SKIP='nightly'
+        fi
+        # commit_full 是 40 位 SHA，缺失时退回 head_commit；两者都是插件输出。
+        CHANGELOG_COMMIT=${INTERIOR_COMMIT_FULL:-$INTERIOR_HEAD_COMMIT}
+
+        # 落盘给构建 / 正文 stage 使用（CNB 每个 stage 是独立 shell）。
+        {
+          printf "DTSKILLS_VERSION_TAG='%s'\n" "$INTERIOR_VERSION"
+          printf "DTSKILLS_VERSION_BARE='%s'\n" "$INTERIOR_VERSION_BARE"
+          printf "DTSKILLS_PRERELEASE='%s'\n" "$INTERIOR_PRERELEASE"
+          printf "DTSKILLS_VERSION_TYPE='%s'\n" "$INTERIOR_VERSION_TYPE"
+          printf "DTSKILLS_CHANNEL='%s'\n" "$INTERIOR_CHANNEL"
+          printf "DTSKILLS_VERSION_BASE='%s'\n" "$INTERIOR_VERSION_BASE"
+          printf "DTSKILLS_VERSION_PKG='%s'\n" "$INTERIOR_VERSION_PKG"
+          printf "DTSKILLS_PRE_NOTE='%s'\n" "$INTERIOR_PRE_NOTE"
+          printf "DTSKILLS_COMMIT_INPUT='%s'\n" "$INTERIOR_COMMIT_INPUT"
+          printf "DTSKILLS_HEAD_COMMIT='%s'\n" "$INTERIOR_HEAD_COMMIT"
+          printf "DTSKILLS_COMMIT_FULL='%s'\n" "$INTERIOR_COMMIT_FULL"
+          printf "DTSKILLS_COMMIT_SHORT='%s'\n" "$INTERIOR_COMMIT_SHORT"
+          printf "DTSKILLS_NIGHTLY_BASE='%s'\n" "$INTERIOR_NIGHTLY_BASE"
+        } > version-meta.env
+
+        echo "##[set-output RELEASE_TITLE=${RELEASE_TITLE}]"
+        echo "##[set-output ANNOUNCE_SKIP=${ANNOUNCE_SKIP}]"
+        echo "##[set-output CHANGELOG_COMMIT=${CHANGELOG_COMMIT}]"
+        printf '版本摘要: %s\n' "${INTERIOR_PRE_NOTE:-$INTERIOR_VERSION}"
+        printf 'tag=%s version=%s prerelease=%s version_type=%s channel=%s version_base=%s version_pkg=%s\n' \
+          "$INTERIOR_VERSION" "$INTERIOR_VERSION_BARE" "$INTERIOR_PRERELEASE" \
+          "$INTERIOR_VERSION_TYPE" "$INTERIOR_CHANNEL" "$INTERIOR_VERSION_BASE" "$INTERIOR_VERSION_PKG"
+        printf '上游 commit 输入: %s（head=%s, short=%s）\n' \
+          "${INTERIOR_COMMIT_INPUT:-（空）}" "${INTERIOR_HEAD_COMMIT:-（空）}" "${INTERIOR_COMMIT_SHORT:-（空）}"
+        if [ -n "${INTERIOR_NIGHTLY_BASE:-}" ]; then
+          printf 'nightly 基版本: %s\n' "$INTERIOR_NIGHTLY_BASE"
+        fi
     - name: 同步脚本
       script: |
         # 卷会整体挂载 scripts/ci，先把本次提交里跟踪的脚本还原（未跟踪的模板脚本由缓存/下载提供）
@@ -97,9 +241,15 @@
     - name: 安装全部 Go 依赖
       script: make deps-go
     # GoReleaser 统一负责六平台交叉编译、Linux 系统包（deb/rpm/apk/Arch）与 SHA256SUMS。
+    # 用 set -a 把 version-meta.env 里的全部插件输出导出给构建进程：
+    # 版本号主干由 VERSION 传给 GoReleaser，其余字段留在环境里，
+    # 需要新增构建期消费时直接读 .Env.DTSKILLS_*，不用再回到版本门禁补参数。
     - name: 构建所有平台产物
       script: |
         set -eu
+        set -a
+        . ./version-meta.env
+        set +a
         VERSION=${INTERIOR_VERSION} UPDATE_TOKEN=${UPDATE_TOKEN} DTSKILLS_BUILD_SOURCE=cnb make goreleaser-release
     # 版本号与 Tag 校验已在「版本门禁」pipeline 中完成，门禁通过后才走到这里。
     # 正文由 release-changelog 插件生成（发布信息 / 下载表 / 校验 / 更新内容），
@@ -114,6 +264,8 @@
         out_file: release_body.md
         # CNB 内置构建时间（ISO8601），比在脚本里再取一次当前时间更稳定。
         build_time: ${CNB_BUILD_START_TIME}
+        # commit 用门禁输出的 commit_full（缺失时已回退 head_commit），不再依赖插件读 HEAD。
+        commit: ${CHANGELOG_COMMIT}
         fetch_tags: true
         fetch_history: true
       exports:
@@ -121,6 +273,28 @@
         previous_tag: RELEASE_PREVIOUS_TAG
         commit_count: RELEASE_COMMIT_COUNT
         artifact_count: RELEASE_ARTIFACT_COUNT
+    # 把插件的七个版本字段原样写进 Release 正文：tag/version 给人看，
+    # prerelease/version_type/channel 说明渠道，version_base/version_pkg 对应包管理器口径。
+    # 只追加文字，不动附件文件名，自升级下载的 dtskills-<os>-<arch> 命名保持不变。
+    - name: 补充版本元数据到正文
+      script: |
+        set -eu
+        {
+          printf '\n## 版本信息\n\n'
+          printf -- '- Git Tag: `%s`\n' "$INTERIOR_VERSION"
+          printf -- '- 版本号: `%s`\n' "$INTERIOR_VERSION_BARE"
+          printf -- '- 预发布: `%s`\n' "$INTERIOR_PRERELEASE"
+          printf -- '- 版本类型: %s\n' "$INTERIOR_VERSION_TYPE"
+          printf -- '- 渠道: `%s`\n' "$INTERIOR_CHANNEL"
+          printf -- '- 基版本: `%s`\n' "$INTERIOR_VERSION_BASE"
+          printf -- '- 打包版本: `%s`\n' "$INTERIOR_VERSION_PKG"
+          if [ -n "${INTERIOR_NIGHTLY_BASE:-}" ]; then
+            printf -- '- nightly 基版本: `%s`\n' "$INTERIOR_NIGHTLY_BASE"
+          fi
+          if [ -n "${INTERIOR_PRE_NOTE:-}" ]; then
+            printf -- '- 摘要: %s\n' "$INTERIOR_PRE_NOTE"
+          fi
+        } >> release_body.md
     # https://docs.cnb.cool/zh/build/internal-steps/git/release.html
     #
     # 三个布尔口径：
@@ -131,13 +305,14 @@
     # preRelease / latest 必须是真正的 YAML Boolean：写成 ${INTERIOR_PRERELEASE} 这类插值
     # 会变成字符串，"false" 容易被当成真值。所以按版本门禁给出的 INTERIOR_PRERELEASE
     # （只可能是 true / false）拆成两个互斥 stage，各自写死布尔值。
+    # 标题用 RELEASE_TITLE：主干是 tag，类型/渠道标签来自 version_type/channel。
     - name: 创建 Release（正式版）
       type: git:release
       if: |
         [ "${INTERIOR_PRERELEASE}" = "false" ]
       options:
         tag: ${INTERIOR_VERSION}
-        title: dtSkill ${INTERIOR_VERSION}
+        title: ${RELEASE_TITLE}
         descriptionFromFile: release_body.md
         overlying: false
         preRelease: false
@@ -148,7 +323,7 @@
         [ "${INTERIOR_PRERELEASE}" = "true" ]
       options:
         tag: ${INTERIOR_VERSION}
-        title: dtSkill ${INTERIOR_VERSION} (预发布)
+        title: ${RELEASE_TITLE}
         descriptionFromFile: release_body.md
         overlying: false
         preRelease: true
@@ -180,6 +355,7 @@
         mode: issue # 输出模式：`changelog`（仅变更内容）/ `release`（完整正文）/ `issue`（发布信息 + 变更内容），详见「三种模式」
         version: ${INTERIOR_VERSION} # 当前版本，接受 `vX.Y.Z`、`vX.Y.Z-rc.N`、`-beta.N`、`-alpha.N`、`-nightly.YYYYMMDD`、`vYYYYMMDDHHmmss`；省略 `v` 时自动补齐
         out_file: announcement_body.md # 正文输出文件；相对于 `workspace`，也可以使用绝对路径
+        commit: ${CHANGELOG_COMMIT} # 与 Release 正文用同一个插件输出提交
         fetch_tags: true # 是否尽力执行 `git fetch --tags`；失败只告警，继续使用本地 Tag
         fetch_history: true # 是否尽力补全浅克隆历史；先尝试 `--unshallow`，失败后尝试 `--depth 1000`
       exports:
@@ -195,14 +371,17 @@
         body_file: ${ANNOUNCEMENT_BODY_FILE} # 公告正文文件；通常取 release-changelog 的 `body_file` 输出
         comment: true # 是否在公告发布后追加评论
         npc_name: 发版日志助手 # 评论里 @ 的 NPC 角色名
-        skip_versions: nightly # 逗号分隔的版本跳过正则；版本命中任一则跳过公告（正常退出不报错），如 `nightly`
+        # 由 channel 派生：nightly 渠道跳过公告，其它渠道为空表示不跳过。
+        skip_versions: ${ANNOUNCE_SKIP}
       exports:
         issue_number: ANNOUNCEMENT_ISSUE_NUMBER # 本次创建或更新的公告 Issue 编号
         issue_action: ANNOUNCEMENT_ISSUE_ACTION # `created` 或 `updated`
         comment_status: ANNOUNCEMENT_COMMENT_STATUS # `posted` / `skipped` / `disabled`
     - name: 输出公告结果
       script: |
-        if [ "${ANNOUNCEMENT_COMMENT_STATUS:-}" = "skipped" ] && [ -z "${ANNOUNCEMENT_ISSUE_NUMBER:-}" ]; then
+        if [ "${INTERIOR_CHANNEL}" = "nightly" ]; then
+          echo "channel=nightly，按渠道判定跳过发版公告"
+        elif [ "${ANNOUNCEMENT_COMMENT_STATUS:-}" = "skipped" ] && [ -z "${ANNOUNCEMENT_ISSUE_NUMBER:-}" ]; then
           echo "版本命中 skip_versions，跳过发版公告"
         else
           echo "公告 Issue: #${ANNOUNCEMENT_ISSUE_NUMBER:-}（${ANNOUNCEMENT_ISSUE_ACTION:-}），评论：${ANNOUNCEMENT_COMMENT_STATUS:-}"
