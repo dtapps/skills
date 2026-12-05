@@ -291,194 +291,43 @@ jobs:
           prerelease: ${{ needs.prepare.outputs.pre_release }}
           body_path: ${{ steps.release_body.outputs.body_file }}
           files: release/*
-  # GitHub 侧的发版公告：Release 发布成功后，在仓库 Discussions 里开一条讨论。
-  # 正文与 CNB 侧同一份脚本渲染（scripts/ci/render-announcement-body.sh），
-  # 下载表指向自家平台（GitHub 的下载表来自 GitHub Release 正文）。
-  # 用 Discussions 而不是 Issue：公告是对外的版本说明，讨论区更贴切；
-  # 仓库要在 Settings → General 里打开 Discussions，否则接口 404 —— 只告警跳过，不影响发布。
+  # Release 发布后，用本仓库自己的 Action 把更新内容发布到 Discussions。
+  # 正文来自 release-changelog 的 discussions 模式，本 Action 只负责按标题幂等创建或更新。
   announce:
-    needs: [version-gate, release, prepare]
+    name: 发布发版公告
     runs-on: ubuntu-26.04
-    # nightly 每天一个 tag：每天都开一条讨论会把讨论区刷成日报。
-    if: ${{ !contains(needs.prepare.outputs.interior_version, 'nightly') }}
+    needs: [version-gate, release]
+    continue-on-error: true
     permissions:
       contents: read
       discussions: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      VERSION: ${{ needs.prepare.outputs.interior_version }}
-      PRERELEASE: ${{ needs.prepare.outputs.pre_release }}
-      REPO_URL: https://github.com/${{ github.repository }}
-      COMMIT_SHA: ${{ needs.prepare.outputs.git_commit_full }}
-      ANNOUNCEMENT_ENABLED: 'true'
-      ANNOUNCEMENT_DISCUSSION_CATEGORY: 'General'
-      ANNOUNCEMENT_DISCUSSION_CATEGORY_ID: ''
-      # 配一个带 Discussions 读写权限的 PAT 覆盖 GITHUB_TOKEN；没配就退回 GITHUB_TOKEN。
-      ANNOUNCEMENT_TOKEN: ${{ secrets.ANNOUNCEMENT_TOKEN || secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs['version-gate'].outputs.tag }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs['version-gate'].outputs.tag }}
           fetch-depth: 0
-      # 缓存同步下来的模板脚本；key 绑定仓库内脚本内容，脚本一改就换新缓存，
-      # 避免旧缓存把已跟踪脚本（如 resolve-prerelease.sh）恢复成旧版本。
-      - name: 缓存脚本
-        uses: actions/cache@v6
+      - name: 生成发版公告正文
+        id: changelog
+        uses: dtapps/release-changelog-action@v1.0.12
         with:
-          path: scripts/ci
-          key: ci-scripts-${{ hashFiles('scripts/ci/**') }}
-      - name: 同步脚本
-        shell: bash
-        run: make fetch-scripts
-      - name: 生成公告正文
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          # 正文与 Release 正文同源：直接取已发布 Release 的正文，不重新渲染
-          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" --jq '.body // ""' > release_body.md
-          if [ ! -s release_body.md ]; then
-            echo "::warning::取不到 Release 正文，跳过发版公告"
-            exit 0
-          fi
-
-          export VERSION PRERELEASE
-          export RELEASE_BODY="release_body.md"
-          export OUT_FILE="announcement_body.md"
-          export TITLE_FILE="announcement-title.txt"
-          export CNB_WEB_BASE="https://cnb.cool/dtapp/skills/-"
-          export GITHUB_WEB="${REPO_URL}"
-          # 提交链接指向 GitHub 的提交页（CNB 侧不传这个变量，脚本会用 CNB 的地址拼）
-          export COMMIT_URL="${REPO_URL}/commit"
-          export STABLE_URL="${REPO_URL}/releases/latest"
-          export COMMIT_SHA="${COMMIT_SHA}"
-
-          # 渲染失败只告警并结束这一步：这里跑在 Release 发布之后，不该让流水线变红。
-          if ! sh scripts/ci/render-announcement-body.sh > /dev/null; then
-            echo "::warning::生成公告正文失败，跳过发版公告"
-            exit 0
-          fi
-          echo "公告正文已生成：${OUT_FILE}"
-      # 用官方 actions/github-script 调 Discussions API（Discussions 没有专门的官方 action）。
-      # ⚠️ 统一走 github.request / github.graphql 的路由写法，不用 github.rest.discussions.*。
-      - name: 发布公告到 Discussions
-        uses: actions/github-script@v9
-        env:
-          TITLE_FILE: announcement-title.txt
-          BODY_FILE: announcement_body.md
+          mode: discussions # 输出模式：`changelog`（仅变更内容）/ `release`（完整 Release 正文）/ `issue`（发布信息 + 变更内容）/ `discussions`（同 `issue`）
+          version: ${{ env.VERSION }} # 当前版本，接受 `vX.Y.Z`、`vX.Y.Z-rc.N`、`vX.Y.Z-beta.N`、`vX.Y.Z-alpha.N`、`vX.Y.Z-nightly.YYYYMMDD`、`vYYYYMMDDHHmmss`；省略 `v` 时自动补齐
+          out_file: announcement_body.md # 正文输出文件，相对路径基于 `workspace`
+          fetch_tags: true # 是否尽力执行 `git fetch --tags --quiet --force`
+          fetch_history: true # 浅克隆时是否尽力补全 Git 历史
+      - name: 发布发版公告
+        id: announce
+        uses: dtapps/release-announce-action@v1.0.2
         with:
-          github-token: ${{ env.ANNOUNCEMENT_TOKEN }}
-          retries: 2
-          script: |
-            const fs = require('fs')
-            const owner = context.repo.owner
-            const repo = context.repo.repo
-
-            // 标题与正文都从文件读：脚本注入的坑（把不可信内容拼进 JS）就绕开了。
-            let title
-            let body
-            try {
-              title = fs.readFileSync(process.env.TITLE_FILE, 'utf8').trim()
-              body = fs.readFileSync(process.env.BODY_FILE, 'utf8')
-            } catch (err) {
-              core.warning(`读不到公告标题或正文（${err.message}），跳过发版公告`)
-              return 'skipped'
-            }
-
-            // 开关：只有 true / 1 / yes / on 才发，其余值跳过。
-            const enabled = String(process.env.ANNOUNCEMENT_ENABLED || '').toLowerCase()
-            if (!['1', 'true', 'yes', 'on'].includes(enabled)) {
-              core.warning(`发版公告已关闭（ANNOUNCEMENT_ENABLED=${process.env.ANNOUNCEMENT_ENABLED}）`)
-              return 'skipped'
-            }
-
-            const wantCategory = process.env.ANNOUNCEMENT_DISCUSSION_CATEGORY || 'General'
-            const wantCategoryId = process.env.ANNOUNCEMENT_DISCUSSION_CATEGORY_ID || ''
-
-            try {
-              // GitHub 没有仓库 Discussions 的 REST 端点，列分类、查讨论、建讨论一律走 GraphQL。
-              const repoQuery = `
-                query ($owner: String!, $repo: String!) {
-                  repository(owner: $owner, name: $repo) {
-                    id
-                    discussionCategories(first: 25) { nodes { id name } }
-                  }
-                }`
-              const { repository } = await github.graphql(repoQuery, { owner, repo })
-              const repositoryId = repository.id
-
-              let categoryId = wantCategoryId
-              if (categoryId) {
-                core.info(`使用配置的讨论分类 node id=${categoryId}（跳过分类查询）`)
-              } else {
-                const categories = repository.discussionCategories.nodes
-                const picked = categories.find((c) => c.name === wantCategory) || categories[0]
-                if (!picked) {
-                  core.warning('没有可用的讨论分类，跳过发版公告')
-                  return 'skipped'
-                }
-                categoryId = picked.id
-                core.info(`讨论分类：${picked.name}（${categoryId}）`)
-              }
-
-              // Discussion 建出来删不掉，所以先按标题找出所有同版本讨论，
-              // 每一条都更新成同一份内容（关掉会让读者以为版本被撤了，不关）。
-              const listQuery = `
-                query ($owner: String!, $repo: String!, $cursor: String) {
-                  repository(owner: $owner, name: $repo) {
-                    discussions(first: 100, after: $cursor) {
-                      nodes { id number title }
-                      pageInfo { hasNextPage endCursor }
-                    }
-                  }
-                }`
-              const matches = []
-              let cursor = null
-              for (;;) {
-                const res = await github.graphql(listQuery, { owner, repo, cursor })
-                const page = res.repository.discussions
-                for (const d of page.nodes) {
-                  if (d.title === title) matches.push(d)
-                }
-                if (!page.pageInfo.hasNextPage) break
-                cursor = page.pageInfo.endCursor
-              }
-
-              const updateMutation = `
-                mutation ($id: ID!, $title: String!, $body: String!) {
-                  updateDiscussion(input: { discussionId: $id, title: $title, body: $body }) {
-                    discussion { number }
-                  }
-                }`
-
-              if (matches.length > 0) {
-                const [keep, ...others] = matches
-                await github.graphql(updateMutation, { id: keep.id, title, body })
-                core.info(`已更新发版公告讨论 #${keep.number}`)
-                for (const other of others) {
-                  await github.graphql(updateMutation, { id: other.id, title, body })
-                  core.info(`已同步更新同版本讨论 #${other.number}`)
-                }
-                return `updated:${keep.number}`
-              }
-
-              const createMutation = `
-                mutation ($repositoryId: ID!, $categoryId: ID!, $title: String!, $body: String!) {
-                  createDiscussion(input: { repositoryId: $repositoryId, categoryId: $categoryId, title: $title, body: $body }) {
-                    discussion { number url }
-                  }
-                }`
-              const created = await github.graphql(createMutation, { repositoryId, categoryId, title, body })
-              core.info(`已创建发版公告讨论 #${created.createDiscussion.discussion.number}`)
-              return `created:${created.createDiscussion.discussion.number}`
-            } catch (err) {
-              const hint = /not found|forbidden|permission/i.test(err.message || '')
-                ? '（多半是令牌没有 Discussions 权限：fine-grained PAT 需勾 Discussions: Read and write，然后配到 secret ANNOUNCEMENT_TOKEN）'
-                : ''
-              core.warning(`发版公告失败${hint}，请手工补一条：${err.message}`)
-              return 'failed'
-            }
+          mode: discussions # 发布目标：`issue` / `discussions`
+          version: ${{ steps.changelog.outputs.version }} # 本次发布版本号；通常取 release-changelog 的 `version` 输出
+          previous_tag: ${{ steps.changelog.outputs.previous_tag }} # 上一个对比 tag；通常取 release-changelog 的 `previous_tag` 输出
+          body_file: ${{ steps.changelog.outputs.body_file }} # 公告正文文件；通常取 release-changelog 的 `body_file` 输出
+          category: General # `discussions` 模式的讨论分类名
+          skip_versions: nightly # 逗号分隔的版本跳过正则；版本命中任一则跳过公告（正常退出不报错），如 `nightly`
   # GitHub Release 发布成功后，调用 CNB Open API 触发主平台的 api_trigger_release。
   # CNB 仍从源码构建，不从 GitHub 搬产物；只传 version，预发布由 CNB 侧按后缀判定。
   # secret：SYNC_CNB_TOKEN —— CNB 个人访问令牌（repo 读写），未配置则跳过。
