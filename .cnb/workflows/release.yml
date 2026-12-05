@@ -42,6 +42,9 @@
       exports:
         tag: INTERIOR_VERSION
         prerelease: INTERIOR_PRERELEASE
+        version_type: INTERIOR_VERSION_TYPE
+        channel: INTERIOR_CHANNEL
+        commit_full: INTERIOR_COMMIT_FULL
     - name: 校验版本号与 Tag
       image: docker.cnb.cool/dtapp/plugins/release-version:latest
       settings:
@@ -59,6 +62,9 @@
         data:
           version: $INTERIOR_VERSION
           prerelease: $INTERIOR_PRERELEASE
+          version_type: $INTERIOR_VERSION_TYPE
+          channel: $INTERIOR_CHANNEL
+          commit_full: $INTERIOR_COMMIT_FULL
 .trigger_release: &trigger_release
   name: 发布
   runner:
@@ -88,6 +94,9 @@
       exports:
         version: INTERIOR_VERSION
         prerelease: INTERIOR_PRERELEASE
+        version_type: INTERIOR_VERSION_TYPE
+        channel: INTERIOR_CHANNEL
+        commit_full: INTERIOR_COMMIT_FULL
     - name: 同步脚本
       script: |
         # 卷会整体挂载 scripts/ci，先把本次提交里跟踪的脚本还原（未跟踪的模板脚本由缓存/下载提供）
@@ -114,6 +123,8 @@
         out_file: release_body.md
         # CNB 内置构建时间（ISO8601），比在脚本里再取一次当前时间更稳定。
         build_time: ${CNB_BUILD_START_TIME}
+        # 直接用 release-version 门禁输出的 commit_full。
+        commit: ${INTERIOR_COMMIT_FULL}
         fetch_tags: true
         fetch_history: true
       exports:
@@ -148,7 +159,7 @@
         [ "${INTERIOR_PRERELEASE}" = "true" ]
       options:
         tag: ${INTERIOR_VERSION}
-        title: dtSkill ${INTERIOR_VERSION} (预发布)
+        title: dtSkill ${INTERIOR_VERSION} (${INTERIOR_VERSION_TYPE} · ${INTERIOR_CHANNEL})
         descriptionFromFile: release_body.md
         overlying: false
         preRelease: true

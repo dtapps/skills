@@ -64,6 +64,10 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
+      version_type: ${{ steps.resolve.outputs.version_type }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      commit_full: ${{ steps.resolve.outputs.commit_full }}
+      commit_short: ${{ steps.resolve.outputs.commit_short }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -137,26 +141,27 @@ jobs:
           TAG: ${{ needs.version-gate.outputs.tag }}
           VERSION: ${{ needs.version-gate.outputs.version }}
           PRERELEASE: ${{ needs.version-gate.outputs.prerelease }}
+          VERSION_TYPE: ${{ needs.version-gate.outputs.version_type }}
+          CHANNEL: ${{ needs.version-gate.outputs.channel }}
+          COMMIT_FULL: ${{ needs.version-gate.outputs.commit_full }}
+          COMMIT_SHORT: ${{ needs.version-gate.outputs.commit_short }}
         run: |
           set -euo pipefail
-          : "${TAG:?版本门禁未输出 tag}"
-          : "${VERSION:?版本门禁未输出 version}"
-          case "${PRERELEASE}" in
-            true) SUFFIX=' (预发布)' ;;
-            false) SUFFIX='' ;;
-            *) echo "❌ 非法预发布标记: ${PRERELEASE}" >&2; exit 1 ;;
-          esac
 
-          # 标题统一带项目名前缀（与 CNB 的 .cnb/workflows/release.yml 同口径，改名字两边一起改）
-          PROJECT_NAME="dtSkill"
+          # 标题直接消费 release-version-action 的 version_type / channel，不再从 prerelease 猜后缀。
+          if [ "${PRERELEASE}" = "true" ]; then
+            RELEASE_TITLE="dtSkill ${TAG} (${VERSION_TYPE} · ${CHANNEL})"
+          else
+            RELEASE_TITLE="dtSkill ${TAG}"
+          fi
           {
             echo "interior_version=${TAG}"
             echo "interior_version_bare=${VERSION}"
-            echo "interior_release_title=${PROJECT_NAME} ${TAG}${SUFFIX}"
+            echo "interior_release_title=${RELEASE_TITLE}"
             echo "pre_release=${PRERELEASE}"
             echo "build_time=$(bash scripts/get-build-time.sh)"
-            echo "git_commit=$(git rev-parse --short HEAD)"
-            echo "git_commit_full=$(git rev-parse HEAD)"
+            echo "git_commit=${COMMIT_SHORT:-$(git rev-parse --short HEAD)}"
+            echo "git_commit_full=${COMMIT_FULL:-$(git rev-parse HEAD)}"
           } >> "$GITHUB_OUTPUT"
   # 构建全平台二进制并压缩（linux/windows/darwin × amd64/arm64）。
   # 纯 Go 项目，没有前端依赖与前端构建步骤。
