@@ -8,9 +8,9 @@
 api_keys:
   # 百度 API Key (用于百度搜索和百度百科技能)
   # 申请地址: https://console.bce.baidu.com/
-  baidu: ""
+  baidu: ''
 
 # 技能包配置
 skills:
   # 技能包存放路径
-  path: "./skills"
+  path: './skills'
