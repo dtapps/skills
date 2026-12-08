@@ -140,7 +140,8 @@ func TestGetLatestFromCNBAPISkipsTagWithoutAsset(t *testing.T) {
 	BuildSource = "cnb"
 	BuildToken = "test-token"
 
-	asset := New("v1.0.20", "abc123", "https://cnb.cool/dtapp/skills").archiveFileName()
+	// 资产名按 mock 里最新 release 的 tag 现拼（产物文件名带版本号）。
+	asset := New("v1.0.20", "abc123", "https://cnb.cool/dtapp/skills").archiveFileName("v1.0.21-rc.1")
 	const wantCommit = "8c1b8baf8d81b6f78607bb8c894dfaf34c2e96d9"
 
 	mux := http.NewServeMux()
@@ -191,7 +192,8 @@ func TestGetLatestFromGitHubSkipsTagWithoutAsset(t *testing.T) {
 	BuildSource = "github"
 	BuildToken = "cnb-token"
 
-	asset := New("v1.0.20", "abc123", "https://github.com/dtapps/skills").archiveFileName()
+	// 资产名按 mock 里最新 release 的 tag 现拼（产物文件名带版本号）。
+	asset := New("v1.0.20", "abc123", "https://github.com/dtapps/skills").archiveFileName("v1.0.21-rc.1")
 	const wantCommit = "c1b2a3d4e5f60718293a4b5c6d7e8f9012345678"
 
 	mux := http.NewServeMux()
@@ -229,6 +231,33 @@ func TestGetLatestFromGitHubSkipsTagWithoutAsset(t *testing.T) {
 	}
 	if commit != wantCommit {
 		t.Errorf("commit = %q, want %q", commit, wantCommit)
+	}
+}
+
+// TestPackageFileNameVersions 核对 apk / pkg.tar.zst 的文件名版本规则
+// 与 spec §3.3 的取值表逐字一致。
+func TestPackageFileNameVersions(t *testing.T) {
+	tests := []struct {
+		tag     string
+		wantApk string
+		wantPac string
+	}{
+		{"v1.2.3", "1.2.3", "1.2.3"},
+		{"v1.2.3-rc.1", "1.2.3_rc1", "1.2.3rc1"},
+		{"v1.2.3-beta.1", "1.2.3_beta1", "1.2.3beta1"},
+		{"v1.2.3-alpha.1", "1.2.3_alpha1", "1.2.3alpha1"},
+		{"v1.2.3-nightly.20260101", "1.2.3_pre20260101", "1.2.3nightly20260101"},
+		{"v20260101123456", "20260101123456", "20260101123456"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tag, func(t *testing.T) {
+			if got := apkVersion(tt.tag); got != tt.wantApk {
+				t.Errorf("apkVersion(%q) = %q, want %q", tt.tag, got, tt.wantApk)
+			}
+			if got := pacmanVersion(tt.tag); got != tt.wantPac {
+				t.Errorf("pacmanVersion(%q) = %q, want %q", tt.tag, got, tt.wantPac)
+			}
+		})
 	}
 }
 

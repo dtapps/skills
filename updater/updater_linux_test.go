@@ -56,17 +56,27 @@ func TestBuildPackageURL(t *testing.T) {
 		{
 			name:        "deb包URL",
 			installType: InstallTypeDeb,
-			wantContain: "dtskills-linux-" + runtime.GOARCH + ".deb",
+			wantContain: "dtskills-1.0.0-linux-" + runtime.GOARCH + ".deb",
 		},
 		{
 			name:        "rpm包URL",
 			installType: InstallTypeRpm,
-			wantContain: "dtskills-linux-" + runtime.GOARCH + ".rpm",
+			wantContain: "dtskills-1.0.0-linux-" + runtime.GOARCH + ".rpm",
+		},
+		{
+			name:        "apk包URL",
+			installType: InstallTypeApk,
+			wantContain: "dtskills-1.0.0-linux-" + runtime.GOARCH + ".apk",
+		},
+		{
+			name:        "pkg.tar.zst包URL",
+			installType: InstallTypePacman,
+			wantContain: "dtskills-1.0.0-linux-" + runtime.GOARCH + ".pkg.tar.zst",
 		},
 		{
 			name:        "二进制URL",
 			installType: InstallTypeBinary,
-			wantContain: "dtskills-linux-" + runtime.GOARCH,
+			wantContain: "dtskills-1.0.0-linux-" + runtime.GOARCH,
 		},
 	}
 

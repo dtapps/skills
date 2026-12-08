@@ -9,11 +9,15 @@
 #   make goreleaser-release    # 发布构建（传 VERSION=<tag>，由 Makefile 设置 GORELEASER_CURRENT_TAG）
 #
 # 产物（dist/）：
-#   dtskills-linux-{amd64,arm64}.tar.gz
-#   dtskills-darwin-{amd64,arm64}.tar.gz
-#   dtskills-windows-{amd64,arm64}.zip
-#   dtskills-linux-{amd64,arm64}.{deb,rpm,apk,pkg.tar.zst}（Linux 系统包）
+#   dtskills-<RawVersion>-linux-{amd64,arm64}.tar.gz
+#   dtskills-<RawVersion>-darwin-{amd64,arm64}.zip
+#   dtskills-<RawVersion>-windows-{amd64,arm64}.zip
+#   dtskills-<DebVersion>-linux-{amd64,arm64}.deb（DebVersion：- 换成 .，如 1.2.3.rc.1）
+#   dtskills-<RpmVersion>-linux-{amd64,arm64}.rpm（RpmVersion 同 DebVersion）
+#   dtskills-<ApkVersion>-linux-{amd64,arm64}.apk（Alpine：1.2.3_rc1 / 1.2.3_pre20260101）
+#   dtskills-<PacmanVersion>-linux-{amd64,arm64}.pkg.tar.zst（粘连形式，如 1.2.3rc1）
 #   SHA256SUMS
+# 版本变量由 Makefile 的 §3.4 变量块统一定义并经环境变量传入，这里只做拼接，不写替换规则。
 version: 2
 project_name: dtskills
 # 快照版本固定成干净的 semver，避免本地 git describe 结果污染产物文件名。
@@ -77,24 +81,33 @@ archives:
       - dtskills
     formats:
       - tar.gz
-    # Windows 产物用 .zip，与 README 的下载口径保持一致。
+    # darwin / windows 用 .zip，linux 保持 tar.gz（spec §4.2 / §4.3）。
     format_overrides:
+      - goos: darwin
+        formats:
+          - zip
       - goos: windows
         formats:
           - zip
-    name_template: '{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}'
+    # 命名：<APP>-<RawVersion>-<os>-<arch>（spec §4）。.Version 即 tag 去掉 v 前缀的
+    # RawVersion，连字符原样保留（1.2.3 / 1.2.3-rc.1 / 20260101123456 等）。
+    name_template: '{{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}'
     # 默认会额外塞入 LICENSE / README / CHANGELOG；`files: []` 仍会走默认值，
     # 官方推荐用不匹配任何文件的 glob 关掉（压缩包只放二进制）。
     files:
       - none*
-# Linux 系统包：deb / rpm / apk / Arch Linux（.pkg.tar.zst）。
+# Linux 系统包：deb / rpm / Arch Linux（.pkg.tar.zst）。三种格式各一个条目，因为
+# 文件名版本各不相同（spec §3.2/§3.3）：deb / rpm 用点号（1.2.3.rc.1），pkg.tar.zst
+# 用粘连（1.2.3rc1）。版本串只从 Makefile 的 GORELEASER_LINUX_*_VERSION 变量取
+# （.Env 自 goreleaser v2.3 起可用），这里不做任何 replace / tr，包内版本的 ~ 转换
+# 由 nfpm 从 .Version 自己完成。
 # 只消费 dtskills-pkg（linux-only），压缩包里仍保留 dtskills-<os>-<arch> 的原文件名。
 nfpms:
-  - id: dtskills
+  - &nfpm
+    id: dtskills-deb
     package_name: dtskills
-    # 与压缩包共用「项目-os-架构」命名：下载正文按同一套规则解析平台/架构
-    # （版本号在包元数据里，不需要出现在文件名）。
-    file_name_template: '{{ .PackageName }}-{{ .Os }}-{{ .Arch }}'
+    # 命名：<APP>-<DebVersion>-linux-<arch>（spec §4.1）。
+    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_DEB_VERSION }}-linux-{{ .Arch }}'
     ids:
       - dtskills-pkg
     vendor: dtapp
@@ -107,14 +120,31 @@ nfpms:
     section: default
     priority: optional
     release: '1'
+    # apk 与 deb 同一条目（spec §3.3/§4.1），文件名模板用 overrides 覆盖：
+    # apk 版本取 GORELEASER_LINUX_APK_VERSION（1.2.3_rc1 / 1.2.3_pre20260101）。
     formats:
       - deb
-      - rpm
       - apk
-      - archlinux
+    overrides:
+      apk:
+        file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_APK_VERSION }}-linux-{{ .Arch }}'
     bindir: /usr/bin
     deb:
       compression: xz
+    scripts:
+      postinstall: scripts/postinstall.sh
+      preremove: scripts/preremove.sh
+  # rpm / pkg.tar.zst 复用同一份元数据（含 deb 的安装脚本），只换文件名版本与格式。
+  - !!merge <<: *nfpm
+    id: dtskills-rpm
+    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_RPM_VERSION }}-linux-{{ .Arch }}'
+    formats:
+      - rpm
+  - !!merge <<: *nfpm
+    id: dtskills-archlinux
+    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_PACMAN_VERSION }}-linux-{{ .Arch }}'
+    formats:
+      - archlinux
 # Release 由 CNB / GitHub 各自的流水线创建（正文与附件上传逻辑不迁移），
 # 这里只产出构建产物。
 release:

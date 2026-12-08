@@ -452,21 +452,55 @@ skillhub:
 ## 构建 / 打包 相关
 #####################
 
-# GoReleaser 版本（流水线与本地共用，升级只改这里）
-GORELEASER_VERSION ?= v2.20.2
+# ===== §3.4 版本变量块（按 goreleaser-packaging-spec 原样复制，不要改）=====
 
-# goreleaser 可执行文件（不在 PATH 时回退到 $HOME/go/bin）
-GORELEASER ?= $(shell command -v goreleaser 2>/dev/null || echo $(HOME)/go/bin/goreleaser)
+# 版本信息（支持外部传入）
+# 注意：若本地存在形如 refs/tags/vX.Y.Z 的异常标签，git describe 会返回带路径前缀的
+# 版本号（如 refs/tags/v0.0.32-...），此处统一剥离该前缀，避免污染包版本号与 sed 替换。
+VERSION ?= $(shell v=$$(git describe --tags --always --dirty 2>/dev/null | sed 's|^refs/tags/||'); [ -n "$$v" ] && echo "$$v" || echo "dev")
 
-# goreleaser 构建时注入的版本名：流水线在 tag 创建前构建，用 GORELEASER_CURRENT_TAG 覆盖当前 tag；
+# 构建时注入的版本名：流水线在 tag 创建前构建，用 GORELEASER_CURRENT_TAG 覆盖当前 tag；
 # 本仓库的 tag 可能被 git describe 识别成 refs/tags/...，这里统一剥掉前缀。
+GORELEASER_CURRENT_TAG = $(patsubst refs/tags/%,%,$(VERSION))
+
+# RawVersion：去掉 tag 的 v 前缀，连字符原样保留。六种 tag 形态都在这里：
+#   1.2.3 / 1.2.3-rc.1 / 1.2.3-beta.1 / 1.2.3-alpha.1 / 1.2.3-nightly.20260101 / 20260101123456
+# 二进制的 buildinfo、前端 package.json、以及按 RawVersion 命名的产物都用它。
+GORELEASER_RAW_VERSION = $(shell printf '%s' '$(GORELEASER_CURRENT_TAG)' | sed -E 's/^[vV]//')
+
+# 各格式的包版本，规则集中写在这里，下游直接用变量：
+#   deb / rpm   ：- 换成 .。1.2.3-rc.1 → 1.2.3.rc.1，1.2.3-nightly.20260101 → 1.2.3.nightly.20260101
+#                 包内字段的 ~ 由 nfpm 从 .Version 自己转，这里只给文件名用的写法
+#   apk         ：_ 后缀只能是字母词 + 数字，点号只能跟在数字后。1.2.3-rc.1 → 1.2.3_rc1；
+#                 nightly 用预发布词 pre 承接日期，1.2.3-nightly.20260101 → 1.2.3_pre20260101
+#   pkg.tar.zst ：pkgver 不能有 -，也不能带点号后缀，写成粘连形式 1.2.3rc1 / 1.2.3nightly20260101
+# 时间戳版（v20260101123456）没有连字符，上面三条规则都不会改它，各格式原样透传 20260101123456
+GORELEASER_LINUX_DEB_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E 's/-/./g')
+GORELEASER_LINUX_RPM_VERSION = $(GORELEASER_LINUX_DEB_VERSION)
+GORELEASER_LINUX_APK_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E -e 's/-nightly\.([0-9]+)$$/_pre\1/' -e 's/-(alpha|beta|rc)\.([0-9]+)$$/_\1\2/')
+GORELEASER_LINUX_PACMAN_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E -e 's/-([A-Za-z]+)\.([0-9]+)$$/\1\2/' -e 's/-([A-Za-z]+)$$/\1/')
+
+# 传给 goreleaser 及其 before hook 的版本变量。
+GORELEASER_ENV = GORELEASER_CURRENT_TAG='$(GORELEASER_CURRENT_TAG)' RAW_VERSION='$(GORELEASER_RAW_VERSION)' LINUX_DEB_VERSION='$(GORELEASER_LINUX_DEB_VERSION)' LINUX_RPM_VERSION='$(GORELEASER_LINUX_RPM_VERSION)' LINUX_APK_VERSION='$(GORELEASER_LINUX_APK_VERSION)' LINUX_PACMAN_VERSION='$(GORELEASER_LINUX_PACMAN_VERSION)'
+
+# ===== 版本变量块结束 =====
+
+# .goreleaser.yaml 的文件名模板引用的是带 GORELEASER_ 前缀的变量名
+# （{{ .Env.GORELEASER_LINUX_*_VERSION }}），而 §3.4 块的 GORELEASER_ENV 传的是
+# 短名（LINUX_DEB_VERSION 等），这里补一份同值的长名导出。
+GORELEASER_NAME_ENV = GORELEASER_LINUX_DEB_VERSION='$(GORELEASER_LINUX_DEB_VERSION)' GORELEASER_LINUX_RPM_VERSION='$(GORELEASER_LINUX_RPM_VERSION)' GORELEASER_LINUX_APK_VERSION='$(GORELEASER_LINUX_APK_VERSION)' GORELEASER_LINUX_PACMAN_VERSION='$(GORELEASER_LINUX_PACMAN_VERSION)'
+
 # DTSKILLS_BUILD_SOURCE 决定自升级从哪个平台取文件：CNB 流水线用 cnb，GitHub 流水线用 github。
 # UPDATE_TOKEN 是只读令牌，由 CI 环境注入后写进二进制；本地构建未配置时为空。
+# 用环境变量传给 GoReleaser，不写进命令行，避免 CNB/GitHub 日志打印真实 token。
 DTSKILLS_BUILD_SOURCE ?= cnb
 UPDATE_TOKEN ?=
-# 用环境变量传给 GoReleaser，不写进命令行，避免 CNB/GitHub 日志打印真实 token。
 export UPDATE_TOKEN
-GORELEASER_ENV = GORELEASER_CURRENT_TAG=$(patsubst refs/tags/%,%,$(VERSION)) DTSKILLS_BUILD_SOURCE=$(DTSKILLS_BUILD_SOURCE)
+
+# 扩展点：GORELEASER_EXTRA_ENV 以 KEY='value' 形式注入额外环境变量，
+# GORELEASER_EXTRA_ARGS 追加 goreleaser CLI 参数（如 --parallelism 4、额外 --skip）。
+GORELEASER_EXTRA_ENV ?=
+GORELEASER_EXTRA_ARGS ?=
 
 # 同时编译/链接的目标数。默认按 CPU 数并发，CI 容器内存有限时容易在链接阶段被
 # OOM Killer 杀掉（`link: signal: killed`）。本地默认 1，CI 环境（CI=true）默认 2，
@@ -479,30 +513,22 @@ GORELEASER_PARALLELISM ?= $(if $(filter true,$(CI)),2,1)
 # 本地要全平台产物（含系统包）：CI=true make goreleaser-snapshot
 GORELEASER_SNAPSHOT_CMD ?= $(if $(filter true,$(CI)),release --snapshot,build --snapshot --single-target)
 
-# 安装固定版本的 goreleaser（已存在则跳过）
-.PHONY: goreleaser-install
-goreleaser-install:
-	@if ! $(GORELEASER) --version >/dev/null 2>&1; then \
-		echo "安装 goreleaser $(GORELEASER_VERSION) → $(dir $(GORELEASER))"; \
-		GOBIN=$(dir $(GORELEASER)) go install github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION); \
-	fi
-
 # 校验 .goreleaser.yaml
 .PHONY: goreleaser-check
-goreleaser-check: goreleaser-install
-	$(GORELEASER) check
+goreleaser-check:
+	goreleaser check
 
 # 快照构建（无需 tag）：产物在 dist/。本地非 CI 只编当前平台。
 .PHONY: goreleaser-snapshot
-goreleaser-snapshot: goreleaser-install
-	$(GORELEASER) $(GORELEASER_SNAPSHOT_CMD) --clean --parallelism $(GORELEASER_PARALLELISM)
+goreleaser-snapshot:
+	$(GORELEASER_ENV) $(GORELEASER_NAME_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser $(GORELEASER_SNAPSHOT_CMD) --clean --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
 
 # 发布构建：产物在 dist/。
 # GORELEASER_CURRENT_TAG 只提供版本名，validate 仍要求 tag 指向当前提交，
 # 因此必须 --skip=validate，否则会报 "git tag ... was not made against commit"。
 .PHONY: goreleaser-release
-goreleaser-release: goreleaser-install
-	$(GORELEASER_ENV) $(GORELEASER) release --clean --skip=validate --parallelism $(GORELEASER_PARALLELISM)
+goreleaser-release:
+	$(GORELEASER_ENV) $(GORELEASER_NAME_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser release --clean --skip=validate --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
 
 #####################
 ## 格式化 相关

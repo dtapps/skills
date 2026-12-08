@@ -108,7 +108,7 @@ func (u *Updater) buildPackageURL(version string, installType InstallType) strin
 	case InstallTypeMSI:
 		return u.releaseDownloadURL(version, fmt.Sprintf("%s_%s.msi", types.ProjectName, arch))
 	default:
-		return u.releaseDownloadURL(version, fmt.Sprintf("%s-windows-%s%s", types.ProjectName, arch, archiveExt()))
+		return u.releaseDownloadURL(version, u.archiveFileName(version))
 	}
 }
 

@@ -24,6 +24,8 @@ const (
 	InstallTypeBinary InstallType = iota // 二进制安装
 	InstallTypeDeb                       // deb 包安装
 	InstallTypeRpm                       // rpm 包安装
+	InstallTypeApk                       // apk 包安装（Alpine）
+	InstallTypePacman                    // pkg.tar.zst 安装（Arch Linux）
 )
 
 // binaryExt 返回二进制文件扩展名
@@ -42,7 +44,7 @@ func (u *Updater) updateWithPlatform(binaryURL, targetPath string) error {
 	installType := detectInstallType(targetPath)
 
 	// 如果是包管理器安装，使用包升级
-	if installType == InstallTypeDeb || installType == InstallTypeRpm {
+	if installType != InstallTypeBinary {
 		return u.updateWithPackage(targetPath, installType)
 	}
 
@@ -77,19 +79,45 @@ func detectInstallType(targetPath string) InstallType {
 		}
 	}
 
+	// 检查是否有 apk（Alpine）
+	if _, err := exec.LookPath("apk"); err == nil {
+		// 检查当前文件是否由 apk 安装（apk info -W 输出归属包）
+		// #nosec G204 G702 - apk 是系统命令，targetPath 经过验证
+		cmd := exec.Command("apk", "info", "-W", targetPath)
+		if err := cmd.Run(); err == nil {
+			return InstallTypeApk
+		}
+	}
+
+	// 检查是否有 pacman（Arch Linux）
+	if _, err := exec.LookPath("pacman"); err == nil {
+		// 检查当前文件是否由 pacman 安装（pacman -Qo 输出归属包）
+		// #nosec G204 G702 - pacman 是系统命令，targetPath 经过验证
+		cmd := exec.Command("pacman", "-Qo", targetPath)
+		if err := cmd.Run(); err == nil {
+			return InstallTypePacman
+		}
+	}
+
 	return InstallTypeBinary
 }
 
 // buildPackageURL 按打包来源构建安装包下载地址。
+// 命名与 .goreleaser.yaml 的 nfpms 模板一致（spec §3.2/§4.1）：deb / rpm 文件名
+// 版本把 - 换成 .；apk 用 _rc1 / _pre20260101；pkg.tar.zst 用粘连形式。
 func (u *Updater) buildPackageURL(version string, installType InstallType) string {
 	arch := runtime.GOARCH
 	switch installType {
 	case InstallTypeDeb:
-		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s.deb", types.ProjectName, arch))
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-%s-linux-%s.deb", types.ProjectName, debVersion(version), arch))
 	case InstallTypeRpm:
-		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s.rpm", types.ProjectName, arch))
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-%s-linux-%s.rpm", types.ProjectName, debVersion(version), arch))
+	case InstallTypeApk:
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-%s-linux-%s.apk", types.ProjectName, apkVersion(version), arch))
+	case InstallTypePacman:
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-%s-linux-%s.pkg.tar.zst", types.ProjectName, pacmanVersion(version), arch))
 	default:
-		return u.releaseDownloadURL(version, fmt.Sprintf("%s-linux-%s%s", types.ProjectName, arch, binaryExt()))
+		return u.releaseDownloadURL(version, fmt.Sprintf("%s-%s-linux-%s%s", types.ProjectName, rawVersion(version), arch, binaryExt()))
 	}
 }
 
@@ -166,8 +194,10 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 	packageURL := u.buildPackageURL(latestVersion, installType)
 
 	fmt.Printf("正在下载 %s 包...\n", map[InstallType]string{
-		InstallTypeDeb: "deb",
-		InstallTypeRpm: "rpm",
+		InstallTypeDeb:    "deb",
+		InstallTypeRpm:    "rpm",
+		InstallTypeApk:    "apk",
+		InstallTypePacman: "pkg.tar.zst",
 	}[installType])
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -195,8 +225,10 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 
 	// 下载到临时文件
 	tmpFile, err := os.CreateTemp("", "dtskills-update-*."+map[InstallType]string{
-		InstallTypeDeb: "deb",
-		InstallTypeRpm: "rpm",
+		InstallTypeDeb:    "deb",
+		InstallTypeRpm:    "rpm",
+		InstallTypeApk:    "apk",
+		InstallTypePacman: "pkg.tar.zst",
 	}[installType])
 	if err != nil {
 		return fmt.Errorf("创建临时文件失败: %w", err)
@@ -221,6 +253,10 @@ func (u *Updater) updateWithPackage(targetPath string, installType InstallType) 
 		return updateDeb(tmpFile.Name())
 	case InstallTypeRpm:
 		return updateRpm(tmpFile.Name())
+	case InstallTypeApk:
+		return updateApk(tmpFile.Name())
+	case InstallTypePacman:
+		return updatePacman(tmpFile.Name())
 	default:
 		return fmt.Errorf("未知的安装类型")
 	}
@@ -244,7 +280,7 @@ func updateDeb(packagePath string) error {
 // updateRpm 使用 rpm 升级 rpm 包
 func updateRpm(packagePath string) error {
 	fmt.Println("检测到通过 rpm 包安装，使用 rpm 升级...")
-	// #nosec G204 G702 - sudo rpm 是系统命令，packagePath 经过验证
+	// #nosec G204 - sudo rpm 是系统命令，packagePath 经过验证
 	cmd := exec.Command("sudo", "rpm", "-U", packagePath)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -252,6 +288,36 @@ func updateRpm(packagePath string) error {
 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("rpm 升级失败: %w", err)
+	}
+	return nil
+}
+
+// updateApk 使用 apk 升级 apk 包（本地文件需 --allow-untrusted 跳过签名校验）
+func updateApk(packagePath string) error {
+	fmt.Println("检测到通过 apk 包安装，使用 apk 升级...")
+	// #nosec G204 - sudo apk 是系统命令，packagePath 经过验证
+	cmd := exec.Command("sudo", "apk", "add", "--allow-untrusted", packagePath)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("apk 升级失败: %w", err)
+	}
+	return nil
+}
+
+// updatePacman 使用 pacman 升级 pkg.tar.zst 包
+func updatePacman(packagePath string) error {
+	fmt.Println("检测到通过 pacman 包安装，使用 pacman 升级...")
+	// #nosec G204 - sudo pacman 是系统命令，packagePath 经过验证
+	cmd := exec.Command("sudo", "pacman", "-U", "--noconfirm", packagePath)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pacman 升级失败: %w", err)
 	}
 	return nil
 }

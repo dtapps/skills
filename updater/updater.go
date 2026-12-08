@@ -270,11 +270,12 @@ func (u *Updater) getLatestFromCNB() (string, string, error) {
 
 	// 列表顺序即发布顺序；跳过存在 Release 但没有当前平台包的版本。
 	// 不依赖 is_latest / prerelease 标记：预发布也可以是最新可用版本。
-	wantAsset := u.archiveFileName()
+	// 产物名带版本号，资产名按各版本的 tag 现拼。
 	for _, release := range releases {
 		if release.TagName == "" {
 			continue
 		}
+		wantAsset := u.archiveFileName(release.TagName)
 		hasAsset := false
 		for _, asset := range release.Assets {
 			if asset.Name == wantAsset {
@@ -293,7 +294,7 @@ func (u *Updater) getLatestFromCNB() (string, string, error) {
 		return release.TagName, latestCommit, nil
 	}
 
-	return "", "", fmt.Errorf("CNB Release 列表前 10 个版本均未找到 %s 资产", wantAsset)
+	return "", "", fmt.Errorf("CNB Release 列表前 10 个版本均未找到当前平台的归档资产")
 }
 
 // cnbAPIURL 从仓库地址推导 CNB Release 列表 API。
@@ -350,11 +351,12 @@ func (u *Updater) getLatestFromGitHub() (string, string, error) {
 	}
 
 	// 与 CNB 侧同口径：跳过存在 Release 但没有当前平台资产的版本。
-	wantAsset := u.archiveFileName()
+	// 产物名带版本号，资产名按各版本的 tag 现拼。
 	for _, release := range releases {
 		if release.TagName == "" {
 			continue
 		}
+		wantAsset := u.archiveFileName(release.TagName)
 		hasAsset := false
 		for _, asset := range release.Assets {
 			if asset.Name == wantAsset {
@@ -374,7 +376,7 @@ func (u *Updater) getLatestFromGitHub() (string, string, error) {
 		return release.TagName, latestCommit, nil
 	}
 
-	return "", "", fmt.Errorf("GitHub 最近发布均未找到 %s 资产", wantAsset)
+	return "", "", fmt.Errorf("GitHub 最近发布均未找到当前平台的归档资产")
 }
 
 // githubAPIURL 从仓库地址推导 GitHub Releases API。
@@ -390,14 +392,41 @@ func (u *Updater) githubAPIURL() (string, error) {
 	return fmt.Sprintf("%s/repos/%s/%s/releases?per_page=10", githubAPIBaseURL, parts[0], parts[1]), nil
 }
 
+// rawVersion 去掉 tag 的 v 前缀，连字符原样保留（spec §3.2 的 RawVersion）。
+func rawVersion(version string) string {
+	return strings.TrimPrefix(version, "v")
+}
+
+// debVersion deb / rpm 的文件名版本：- 换成 .（spec §3.2），与 nfpm 的
+// file_name_template 口径一致，文件名里不出现 ~。
+func debVersion(version string) string {
+	return strings.ReplaceAll(rawVersion(version), "-", ".")
+}
+
+// apkVersion apk 的文件名版本（spec §3.2，与 Makefile §3.4 的 sed 规则一致）：
+// nightly 用预发布词 pre 承接日期（1.2.3-nightly.20260101 → 1.2.3_pre20260101），
+// alpha / beta / rc 粘连序号（1.2.3-rc.1 → 1.2.3_rc1）。
+func apkVersion(version string) string {
+	v := regexp.MustCompile(`-nightly\.([0-9]+)$`).ReplaceAllString(rawVersion(version), "_pre$1")
+	return regexp.MustCompile(`-(alpha|beta|rc)\.([0-9]+)$`).ReplaceAllString(v, "_$1$2")
+}
+
+// pacmanVersion pkg.tar.zst 的文件名版本（spec §3.2，粘连形式）：
+// 1.2.3-rc.1 → 1.2.3rc1，1.2.3-nightly.20260101 → 1.2.3nightly20260101。
+func pacmanVersion(version string) string {
+	v := regexp.MustCompile(`-([A-Za-z]+)\.([0-9]+)$`).ReplaceAllString(rawVersion(version), "${1}${2}")
+	return regexp.MustCompile(`-([A-Za-z]+)$`).ReplaceAllString(v, "${1}")
+}
+
 // archiveFileName 返回当前平台/架构对应的发布资产名。
-func (u *Updater) archiveFileName() string {
-	return fmt.Sprintf("%s-%s-%s%s", types.ProjectName, runtime.GOOS, runtime.GOARCH, archiveExt())
+// 命名与 .goreleaser.yaml 的 archives 模板一致：<项目>-<RawVersion>-<os>-<arch>。
+func (u *Updater) archiveFileName(version string) string {
+	return fmt.Sprintf("%s-%s-%s-%s%s", types.ProjectName, rawVersion(version), runtime.GOOS, runtime.GOARCH, archiveExt())
 }
 
 // buildDownloadURL 按打包来源构建下载 URL。
 func (u *Updater) buildDownloadURL(version string) string {
-	return u.releaseDownloadURL(version, u.archiveFileName())
+	return u.releaseDownloadURL(version, u.archiveFileName(version))
 }
 
 // Update 执行更新
