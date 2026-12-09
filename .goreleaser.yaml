@@ -1,4 +1,5 @@
 # GoReleaser 配置：CNB / GitHub 发布流水线的构建与打包入口。
+# 模板：GoReleaser 打包规范（goreleaser-packaging-spec）
 #
 # 流水线只负责构建到 dist/，再由各平台自己的步骤创建 Release 并上传附件
 # （见 release.disable）；Release 正文、预发布判定、nightly 清理仍由现有脚本负责。
@@ -96,18 +97,23 @@ archives:
     # 官方推荐用不匹配任何文件的 glob 关掉（压缩包只放二进制）。
     files:
       - none*
-# Linux 系统包：deb / rpm / Arch Linux（.pkg.tar.zst）。三种格式各一个条目，因为
-# 文件名版本各不相同（spec §3.2/§3.3）：deb / rpm 用点号（1.2.3.rc.1），pkg.tar.zst
-# 用粘连（1.2.3rc1）。版本串只从 Makefile 的 GORELEASER_LINUX_*_VERSION 变量取
-# （.Env 自 goreleaser v2.3 起可用），这里不做任何 replace / tr，包内版本的 ~ 转换
-# 由 nfpm 从 .Version 自己完成。
+# Linux 系统包：deb / rpm / apk / Arch Linux（.pkg.tar.zst）四个格式共用同一个 nfpms
+# 条目（spec §3.4/§4.1），文件名版本各不相同，差异全部落在 overrides 层：
+#   deb         主模板用 LINUX_DEB_VERSION（1.2.3.rc.1）
+#   rpm         overrides.rpm    用 LINUX_RPM_VERSION（同 deb 写法）
+#   apk         overrides.apk    用 LINUX_APK_VERSION（1.2.3_rc1 / 1.2.3_pre20260101）
+#   pkg.tar.zst overrides.archlinux 用 LINUX_PACMAN_VERSION（粘连 1.2.3rc1），且固定
+#               epoch: '1'——nfpm 在 epoch 为空时会丢弃预发布段，导致 RC 与正式版
+#               包内版本相同；epoch 恒定不可移除，否则新版本会被判定为降级。
+# .Env 取的是环境变量名（GORELEASER_ENV 注入的短名），不是 make 变量名。
+# 版本串不做任何 replace / tr；包内版本的 ~ 转换由 nfpm 从 .Version 自己完成。
 # 只消费 dtskills-pkg（linux-only），压缩包里仍保留 dtskills-<os>-<arch> 的原文件名。
+# rpm / archlinux 与 deb 共用安装脚本（rpm 走 %post/%preun，archlinux 走 .INSTALL）。
 nfpms:
-  - &nfpm
-    id: dtskills-deb
+  - id: dtskills
     package_name: dtskills
     # 命名：<APP>-<DebVersion>-linux-<arch>（spec §4.1）。
-    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_DEB_VERSION }}-linux-{{ .Arch }}'
+    file_name_template: 'dtskills-{{ .Env.LINUX_DEB_VERSION }}-linux-{{ .Arch }}'
     ids:
       - dtskills-pkg
     vendor: dtapp
@@ -120,31 +126,44 @@ nfpms:
     section: default
     priority: optional
     release: '1'
-    # apk 与 deb 同一条目（spec §3.3/§4.1），文件名模板用 overrides 覆盖：
-    # apk 版本取 GORELEASER_LINUX_APK_VERSION（1.2.3_rc1 / 1.2.3_pre20260101）。
     formats:
       - deb
+      - rpm
       - apk
+      - archlinux
     overrides:
+      rpm:
+        file_name_template: 'dtskills-{{ .Env.LINUX_RPM_VERSION }}-linux-{{ .Arch }}'
       apk:
-        file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_APK_VERSION }}-linux-{{ .Arch }}'
+        file_name_template: 'dtskills-{{ .Env.LINUX_APK_VERSION }}-linux-{{ .Arch }}'
+      archlinux:
+        file_name_template: 'dtskills-{{ .Env.LINUX_PACMAN_VERSION }}-linux-{{ .Arch }}'
+        epoch: '1'
     bindir: /usr/bin
     deb:
       compression: xz
     scripts:
       postinstall: scripts/postinstall.sh
       preremove: scripts/preremove.sh
-  # rpm / pkg.tar.zst 复用同一份元数据（含 deb 的安装脚本），只换文件名版本与格式。
-  - !!merge <<: *nfpm
-    id: dtskills-rpm
-    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_RPM_VERSION }}-linux-{{ .Arch }}'
-    formats:
-      - rpm
-  - !!merge <<: *nfpm
-    id: dtskills-archlinux
-    file_name_template: 'dtskills-{{ .Env.GORELEASER_LINUX_PACMAN_VERSION }}-linux-{{ .Arch }}'
-    formats:
-      - archlinux
+# UPX 压缩（spec §7，默认关闭）：Makefile 算好 UPX_LINUX_ENABLED / UPX_LEVEL 后注入，
+# 这里按档位各给一条固定 compress 条目，靠 enabled 模板选择；default 档省略 compress，
+# 由 UPX 按官方默认选择（小于 512 KiB 用 -8，否则 -7）。仅 Linux 平台（spec §7.3）。
+upx:
+  - enabled: '{{ and (eq .Env.UPX_LINUX_ENABLED "true") (eq .Env.UPX_LEVEL "1") }}'
+    goos:
+      - linux
+    compress: "1"
+  - enabled: '{{ and (eq .Env.UPX_LINUX_ENABLED "true") (eq .Env.UPX_LEVEL "default") }}'
+    goos:
+      - linux
+  - enabled: '{{ and (eq .Env.UPX_LINUX_ENABLED "true") (eq .Env.UPX_LEVEL "9") }}'
+    goos:
+      - linux
+    compress: "9"
+  - enabled: '{{ and (eq .Env.UPX_LINUX_ENABLED "true") (eq .Env.UPX_LEVEL "best") }}'
+    goos:
+      - linux
+    compress: best
 # Release 由 CNB / GitHub 各自的流水线创建（正文与附件上传逻辑不迁移），
 # 这里只产出构建产物。
 release:

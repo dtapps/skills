@@ -473,22 +473,37 @@ GORELEASER_RAW_VERSION = $(shell printf '%s' '$(GORELEASER_CURRENT_TAG)' | sed -
 #                 包内字段的 ~ 由 nfpm 从 .Version 自己转，这里只给文件名用的写法
 #   apk         ：_ 后缀只能是字母词 + 数字，点号只能跟在数字后。1.2.3-rc.1 → 1.2.3_rc1；
 #                 nightly 用预发布词 pre 承接日期，1.2.3-nightly.20260101 → 1.2.3_pre20260101
-#   pkg.tar.zst ：pkgver 不能有 -，也不能带点号后缀，写成粘连形式 1.2.3rc1 / 1.2.3nightly20260101
+#   pkg.tar.zst ：文件名版本不能有 -，也不能带点号后缀，写成粘连形式 1.2.3rc1 / 1.2.3nightly20260101
 # 时间戳版（v20260101123456）没有连字符，上面三条规则都不会改它，各格式原样透传 20260101123456
+# LINUX_PACMAN_VERSION 供 archlinux（pkg.tar.zst）用（架构范围见 spec §4.1）。
 GORELEASER_LINUX_DEB_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E 's/-/./g')
 GORELEASER_LINUX_RPM_VERSION = $(GORELEASER_LINUX_DEB_VERSION)
 GORELEASER_LINUX_APK_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E -e 's/-nightly\.([0-9]+)$$/_pre\1/' -e 's/-(alpha|beta|rc)\.([0-9]+)$$/_\1\2/')
 GORELEASER_LINUX_PACMAN_VERSION = $(shell printf '%s' '$(GORELEASER_RAW_VERSION)' | sed -E -e 's/-([A-Za-z]+)\.([0-9]+)$$/\1\2/' -e 's/-([A-Za-z]+)$$/\1/')
 
 # 传给 goreleaser 及其 before hook 的版本变量。
-GORELEASER_ENV = GORELEASER_CURRENT_TAG='$(GORELEASER_CURRENT_TAG)' RAW_VERSION='$(GORELEASER_RAW_VERSION)' LINUX_DEB_VERSION='$(GORELEASER_LINUX_DEB_VERSION)' LINUX_RPM_VERSION='$(GORELEASER_LINUX_RPM_VERSION)' LINUX_APK_VERSION='$(GORELEASER_LINUX_APK_VERSION)' LINUX_PACMAN_VERSION='$(GORELEASER_LINUX_PACMAN_VERSION)'
+# §7.4：UPX 等级由 Makefile 计算后注入 GORELEASER_ENV（去掉 GORELEASER_ 前缀），
+# .goreleaser.yaml 的 upx.enabled 模板只引用 UPX_LINUX_ENABLED / UPX_LEVEL 两个短名。
+GORELEASER_ENV = GORELEASER_CURRENT_TAG='$(GORELEASER_CURRENT_TAG)' RAW_VERSION='$(GORELEASER_RAW_VERSION)' LINUX_DEB_VERSION='$(GORELEASER_LINUX_DEB_VERSION)' LINUX_RPM_VERSION='$(GORELEASER_LINUX_RPM_VERSION)' LINUX_APK_VERSION='$(GORELEASER_LINUX_APK_VERSION)' LINUX_PACMAN_VERSION='$(GORELEASER_LINUX_PACMAN_VERSION)' UPX_LINUX_ENABLED='$(GORELEASER_UPX_LINUX_ENABLED)' UPX_LEVEL='$(GORELEASER_UPX_LEVEL)'
+
+# ===== UPX 压缩（默认关闭）=====
+# GORELEASER_UPX_LINUX_ENABLED=true 开启 Linux UPX；未开启时产物与未压缩构建一致。
+# GORELEASER_UPX_COMPRESS=auto|default|1|9|best（默认 auto）：auto 下 snapshot 目标与
+# tag 含 -nightly. 的版本用 1（快），其余用 default（UPX 官方默认，省略 compress）；
+# 显式赋值优先，snapshot 目标也不覆盖显式值。
+# 等级在 Makefile 里算好后注入 UPX_LINUX_ENABLED / UPX_LEVEL。
+GORELEASER_UPX_LINUX_ENABLED ?= true
+GORELEASER_UPX_COMPRESS ?= auto
+GORELEASER_UPX_AUTO_LEVEL = $(if $(findstring -nightly.,$(GORELEASER_RAW_VERSION)),1,default)
+GORELEASER_UPX_LEVEL = $(if $(filter auto,$(GORELEASER_UPX_COMPRESS)),$(GORELEASER_UPX_AUTO_LEVEL),$(GORELEASER_UPX_COMPRESS))
 
 # ===== 版本变量块结束 =====
 
-# .goreleaser.yaml 的文件名模板引用的是带 GORELEASER_ 前缀的变量名
-# （{{ .Env.GORELEASER_LINUX_*_VERSION }}），而 §3.4 块的 GORELEASER_ENV 传的是
-# 短名（LINUX_DEB_VERSION 等），这里补一份同值的长名导出。
-GORELEASER_NAME_ENV = GORELEASER_LINUX_DEB_VERSION='$(GORELEASER_LINUX_DEB_VERSION)' GORELEASER_LINUX_RPM_VERSION='$(GORELEASER_LINUX_RPM_VERSION)' GORELEASER_LINUX_APK_VERSION='$(GORELEASER_LINUX_APK_VERSION)' GORELEASER_LINUX_PACMAN_VERSION='$(GORELEASER_LINUX_PACMAN_VERSION)'
+# 非 CI（本地）快照只编当前平台：`--single-target` 是 `goreleaser build` 的参数，
+# `goreleaser release` 没有（传了会直接报 unknown flag），所以本地走 build，只产出
+# 当前平台的三个二进制，不生成压缩包 / Linux 系统包；CI 走 release 出全平台产物。
+# 本地要全平台产物（含系统包）：CI=true make goreleaser-snapshot
+GORELEASER_SNAPSHOT_CMD ?= $(if $(filter true,$(CI)),release --snapshot,build --snapshot --single-target)
 
 # DTSKILLS_BUILD_SOURCE 决定自升级从哪个平台取文件：CNB 流水线用 cnb，GitHub 流水线用 github。
 # UPDATE_TOKEN 是只读令牌，由 CI 环境注入后写进二进制；本地构建未配置时为空。
@@ -507,28 +522,24 @@ GORELEASER_EXTRA_ARGS ?=
 # 两者都可显式覆盖：make goreleaser-snapshot GORELEASER_PARALLELISM=4
 GORELEASER_PARALLELISM ?= $(if $(filter true,$(CI)),2,1)
 
-# 非 CI（本地）快照只编当前平台：`--single-target` 是 `goreleaser build` 的参数，
-# `goreleaser release` 没有（传了会直接报 unknown flag），所以本地走 build，只产出
-# 当前平台的三个二进制，不生成压缩包 / Linux 系统包；CI 走 release 出全平台产物。
-# 本地要全平台产物（含系统包）：CI=true make goreleaser-snapshot
-GORELEASER_SNAPSHOT_CMD ?= $(if $(filter true,$(CI)),release --snapshot,build --snapshot --single-target)
-
 # 校验 .goreleaser.yaml
 .PHONY: goreleaser-check
 goreleaser-check:
 	goreleaser check
 
 # 快照构建（无需 tag）：产物在 dist/。本地非 CI 只编当前平台。
+# target-specific 变量：snapshot 目标的 UPX auto 等级固定为 1（快），显式 compress 不受影响。
 .PHONY: goreleaser-snapshot
+goreleaser-snapshot: GORELEASER_UPX_AUTO_LEVEL = 1
 goreleaser-snapshot:
-	$(GORELEASER_ENV) $(GORELEASER_NAME_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser $(GORELEASER_SNAPSHOT_CMD) --clean --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
+	$(GORELEASER_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser $(GORELEASER_SNAPSHOT_CMD) --clean --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
 
 # 发布构建：产物在 dist/。
 # GORELEASER_CURRENT_TAG 只提供版本名，validate 仍要求 tag 指向当前提交，
 # 因此必须 --skip=validate，否则会报 "git tag ... was not made against commit"。
 .PHONY: goreleaser-release
 goreleaser-release:
-	$(GORELEASER_ENV) $(GORELEASER_NAME_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser release --clean --skip=validate --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
+	$(GORELEASER_ENV) DTSKILLS_BUILD_SOURCE='$(DTSKILLS_BUILD_SOURCE)' $(GORELEASER_EXTRA_ENV) goreleaser release --clean --skip=validate --parallelism $(GORELEASER_PARALLELISM) $(GORELEASER_EXTRA_ARGS)
 
 #####################
 ## 格式化 相关
