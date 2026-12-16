@@ -1,9 +1,8 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // 定位：Dependabot 为主，Renovate 为备用；由 .github/workflows/renovate.yml
-  //       每天定时运行，也可在 Actions 页面手动触发。
-  // 备用策略：dependencyDashboardApproval=true，定时运行只刷新 Dependency Dashboard，
-  //           不自动开 PR；Dependabot 失效时人工在 Dashboard 勾选需要的更新再创建 PR。
+  // 定位：Dependabot 为主，Renovate 为备用补位；由 Mend 托管的 Renovate App
+  //       （Renovate Community Cloud）运行，仓库内不再需要定时 workflow。
+  // 两个机器人同时生效：Renovate 侧自动开 PR，Dashboard 用于集中查看待处理更新。
   // 本仓库是纯 Go 项目：只扫描 gomod 与 github-actions，与 dependabot.yml 对齐。
   extends: ["config:recommended"],
   timezone: "Asia/Shanghai",
@@ -15,14 +14,17 @@
   commitMessageAction: "bump",
   separateMajorMinor: true,
   separateMinorPatch: false,
-  minimumReleaseAge: "3 days",
+  // 冷却时间与 dependabot.yml 对齐：cooldown.default-days 为 0，故不设置 minimumReleaseAge。
   dependencyDashboard: true,
-  dependencyDashboardApproval: true,
-  dependencyDashboardTitle: "依赖更新面板（Renovate 备用）",
-  dependencyDashboardHeader: "Dependabot 是主依赖更新方案；本面板仅作备用。更新 PR 需人工在 Dashboard 勾选后才会创建。",
-  dependencyDashboardFooter: "勾选后 Renovate 会在下一次运行时创建 PR；发布未满 3 天的新版本不会显示。",
+  // 自动创建 PR，与 Dependabot 同时生效（不再等待 Dashboard 人工勾选）。
+  dependencyDashboardApproval: false,
+  dependencyDashboardTitle: "依赖更新面板（Renovate）",
+  dependencyDashboardHeader: "Dependabot 与 Renovate 同时生效；本面板集中查看 Renovate 待处理的依赖更新。",
+  dependencyDashboardFooter: "Renovate 会在满足与 dependabot.yml 相同的冷却时间后自动创建 PR。",
   enabledManagers: ["gomod", "github-actions"],
-  labels: ["dependencies"],
+  // dependencies 与 dependabot.yml 同名（同一套标签）；renovate 用来区分来源，
+  // 两个机器人同时生效时按这个标签能单独筛出 Renovate 开的 PR。
+  labels: ["dependencies", "renovate"],
   automerge: false,
   packageRules: [
     {
