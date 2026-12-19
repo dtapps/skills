@@ -1,5 +1,5 @@
 # GoReleaser 配置：CNB / GitHub 发布流水线的构建与打包入口。
-# 模板：GoReleaser 打包规范（goreleaser-packaging-spec）
+# 模板：GoReleaser 打包规范（goreleaser-packaging-spec）1.2.9
 #
 # 流水线只负责构建到 dist/，再由各平台自己的步骤创建 Release 并上传附件
 # （见 release.disable）；Release 正文、预发布判定、nightly 清理仍由现有脚本负责。
@@ -90,9 +90,10 @@ archives:
       - goos: windows
         formats:
           - zip
-    # 命名：<APP>-<RawVersion>-<os>-<arch>（spec §4）。.Version 即 tag 去掉 v 前缀的
-    # RawVersion，连字符原样保留（1.2.3 / 1.2.3-rc.1 / 20260101123456 等）。
-    name_template: '{{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}'
+    # 命名：<APP>-<RawVersion>-<os>-<arch>（spec §4）。归档版本取 Makefile §3.4 注入的
+    # RAW_VERSION（tag 去掉 v 前缀，连字符原样保留），不用 .Version——snapshot 模式下
+    # .Version 是 0.0.0-SNAPSHOT-xxx，不是 RawVersion。
+    name_template: '{{ .ProjectName }}-{{ .Env.RAW_VERSION }}-{{ .Os }}-{{ .Arch }}'
     # 默认会额外塞入 LICENSE / README / CHANGELOG；`files: []` 仍会走默认值，
     # 官方推荐用不匹配任何文件的 glob 关掉（压缩包只放二进制）。
     files:
@@ -145,7 +146,7 @@ nfpms:
     scripts:
       postinstall: scripts/postinstall.sh
       preremove: scripts/preremove.sh
-# UPX 压缩（spec §7，默认开启，darwin 默认关闭）：Makefile 算好各平台的
+# UPX 压缩（spec §6，三个平台均默认关闭）：Makefile 算好各平台的
 # UPX_LINUX_ENABLED / UPX_LEVEL / UPX_WINDOWS_ENABLED / UPX_WINDOWS_LEVEL /
 # UPX_DARWIN_ENABLED / UPX_DARWIN_LEVEL 后注入，这里按平台 × 档位各给一条固定
 # compress 条目，靠 enabled 模板选择；default 档省略 compress，由 UPX 按官方默认
