@@ -73,8 +73,8 @@ func TestNewUsesBuildSource(t *testing.T) {
 		if u.repoURL != "https://github.com/dtapps/skills" {
 			t.Errorf("repoURL = %v, want GitHub 仓库", u.repoURL)
 		}
-		want := "https://github.com/dtapps/skills/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
-		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.tar.gz"); got != want {
+		want := "https://github.com/dtapps/skills/releases/download/v1.0.1/dtskills-darwin-arm64.zip"
+		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.zip"); got != want {
 			t.Errorf("releaseDownloadURL() = %v, want %v", got, want)
 		}
 	})
@@ -88,8 +88,8 @@ func TestNewUsesBuildSource(t *testing.T) {
 		if u.repoURL != "https://cnb.cool/dtapp/skills" {
 			t.Errorf("repoURL = %v, want CNB 仓库", u.repoURL)
 		}
-		want := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
-		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.tar.gz"); got != want {
+		want := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.zip"
+		if got := u.releaseDownloadURL("v1.0.1", "dtskills-darwin-arm64.zip"); got != want {
 			t.Errorf("releaseDownloadURL() = %v, want %v", got, want)
 		}
 	})
@@ -127,6 +127,68 @@ func TestNewUsesBuildToken(t *testing.T) {
 	}
 	if got := req.Header.Get("Authorization"); got != "" {
 		t.Errorf("Authorization = %q, CNB 令牌不能发给第三方地址", got)
+	}
+}
+
+// TestCheckSemverComparison 核对 Check 的升级判定与 spec §7 一致：
+// 只在候选版本严格高于当前版本时升级，不做降级，无效版本不参与判断。
+func TestCheckSemverComparison(t *testing.T) {
+	oldBuildSource, oldBuildToken, oldAPIBase := BuildSource, BuildToken, cnbAPIBaseURL
+	defer func() {
+		BuildSource = oldBuildSource
+		BuildToken = oldBuildToken
+		cnbAPIBaseURL = oldAPIBase
+	}()
+	BuildSource = "cnb"
+	BuildToken = "test-token"
+
+	// 直接 stub HTTP 传输层（Updater 用自己的 httpClient），避免为每个用例拼 release JSON：
+	// 让 getLatestFromCNB 收到固定 tag（latestTag）的 release 列表。
+	latestTag := ""
+	u := New("", "", "https://cnb.cool/dtapp/skills")
+	u.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		asset := u.archiveFileName(latestTag)
+		body := fmt.Sprintf(`[{"tag_name":%q,"tag_commitish":"deadbeef","assets":[{"name":%q}]}]`,
+			latestTag, asset)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	tests := []struct {
+		name       string
+		current    string
+		latest     string
+		force      bool
+		wantUpdate bool
+	}{
+		{name: "版本相同不升级", current: "v1.0.21", latest: "v1.0.21", wantUpdate: false},
+		{name: "候选更低不降级", current: "v1.0.21", latest: "v1.0.20", wantUpdate: false},
+		{name: "候选更高升级", current: "v1.0.20", latest: "v1.0.21", wantUpdate: true},
+		{name: "正式版高于预发布", current: "v1.0.21-rc.1", latest: "v1.0.21", wantUpdate: true},
+		{name: "时间戳版高于常规版本", current: "v1.2.3", latest: "v20260101123456", wantUpdate: true},
+		{name: "缺省 minor 按 0 处理", current: "v1.0", latest: "v1.0.1", wantUpdate: true},
+		{name: "force 强制升级", current: "v1.0.21", latest: "v1.0.21", force: true, wantUpdate: true},
+		{name: "dev 允许升级", current: "dev", latest: "v1.0.21", wantUpdate: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			latestTag = tt.latest
+			u.currentVersion = tt.current
+			u.currentCommit = "deadbeef"
+			hasUpdate, _, _, _, err := u.Check(tt.force)
+			if err != nil {
+				t.Fatalf("Check() error: %v", err)
+			}
+			if hasUpdate != tt.wantUpdate {
+				t.Errorf("Check() hasUpdate = %v, want %v (current=%s latest=%s force=%v)",
+					hasUpdate, tt.wantUpdate, tt.current, tt.latest, tt.force)
+			}
+		})
 	}
 }
 
@@ -450,7 +512,7 @@ func TestDownloadRequestOmitsCNBToken(t *testing.T) {
 	BuildToken = "test-token"
 
 	u := New("v1.0.0", "abc123", "")
-	downloadURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz"
+	downloadURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.zip"
 	req, err := u.newDownloadRequest(context.Background(), downloadURL)
 	if err != nil {
 		t.Fatalf("newDownloadRequest() error: %v", err)
@@ -479,7 +541,7 @@ func TestUpdateBinaryDownloadSendsNoCNBToken(t *testing.T) {
 		}),
 	}
 
-	err := u.updateBinary("https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.tar.gz", filepath.Join(t.TempDir(), "dtskills"))
+	err := u.updateBinary("https://cnb.cool/dtapp/skills/-/releases/download/v1.0.1/dtskills-darwin-arm64.zip", filepath.Join(t.TempDir(), "dtskills"))
 	if err == nil {
 		t.Fatal("expected download error")
 	}
@@ -496,7 +558,7 @@ func TestLiveReleaseAssetDownload(t *testing.T) {
 		t.Skip("set DTSKILLS_LIVE_DOWNLOAD=1 to hit cnb.cool")
 	}
 	u := New("v1.0.0", "abc123", "")
-	archiveURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.21-rc.4/dtskills-darwin-arm64.tar.gz"
+	archiveURL := "https://cnb.cool/dtapp/skills/-/releases/download/v1.0.21-rc.4/dtskills-darwin-arm64.zip"
 	req, err := u.newDownloadRequest(context.Background(), archiveURL)
 	if err != nil {
 		t.Fatalf("newDownloadRequest() error: %v", err)

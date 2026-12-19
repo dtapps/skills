@@ -16,9 +16,9 @@ func binaryExt() string {
 	return ""
 }
 
-// archiveExt 返回压缩包扩展名
+// archiveExt 返回压缩包扩展名（spec §4.2：darwin 归档是 .zip）
 func archiveExt() string {
-	return ".tar.gz"
+	return ".zip"
 }
 
 // updateWithPlatform macOS 平台特定的更新逻辑

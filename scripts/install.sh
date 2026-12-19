@@ -165,8 +165,13 @@ esac
 
 # 产物命名（与 .goreleaser.yaml 的 archives 模板一致）：
 # dtskills-<RawVersion>-<os>-<arch>.tar.gz，RawVersion 为 tag 去掉 v 前缀、连字符保留。
+# 归档扩展名按 spec §4 分平台：linux 用 tar.gz，darwin / windows 用 zip。
 raw_version=${VERSION#v}
-asset="${PROJECT}-${raw_version}-${os}-${arch}.tar.gz"
+case "$os" in
+  linux) ext="tar.gz" ;;
+  darwin) ext="zip" ;;
+esac
+asset="${PROJECT}-${raw_version}-${os}-${arch}.${ext}"
 url="${BASE_URL}/${asset}"
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/dtskills-install.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
@@ -178,7 +183,15 @@ if ! curl -fsSL "$url" -o "$tmp_dir/$asset"; then
   echo "请确认版本 ${VERSION:-latest} 存在，且包含 $os/$arch 的发布包" >&2
   exit 1
 fi
-tar -xzf "$tmp_dir/$asset" -C "$tmp_dir"
+case "$ext" in
+  zip)
+    require_cmd unzip
+    unzip -q "$tmp_dir/$asset" -d "$tmp_dir"
+    ;;
+  *)
+    tar -xzf "$tmp_dir/$asset" -C "$tmp_dir"
+    ;;
+esac
 
 binary="$tmp_dir/${PROJECT}-${os}-${arch}"
 if [ ! -f "$binary" ]; then

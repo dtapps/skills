@@ -21,6 +21,7 @@ import (
 
 	"cnb.cool/dtapp/skills/types"
 	"github.com/minio/selfupdate"
+	"golang.org/x/mod/semver"
 )
 
 // ReleaseSource 表示当前二进制的发布来源，决定升级时从哪个平台取文件。
@@ -170,8 +171,8 @@ func (u *Updater) shouldSendCNBToken(rawURL string) bool {
 	return err == nil && host == strings.ToLower(apiURL.Hostname())
 }
 
-// Check 检查是否有新版本
-// force: 是否强制升级（即使版本号相同）
+// Check 检查是否有新版本（spec §7 多版本号升级对比规则）
+// force: 是否强制升级（即使已是最新）
 // 返回: 是否有新版本, 最新版本号, 最新Commit, 下载URL, 错误
 func (u *Updater) Check(force bool) (bool, string, string, string, error) {
 	// 从 release 页面获取最新版本和 Commit
@@ -183,33 +184,40 @@ func (u *Updater) Check(force bool) (bool, string, string, string, error) {
 	// 构建下载 URL
 	downloadURL := u.buildDownloadURL(latestVersion)
 
-	// 如果是 dev 版本，允许升级
+	// dev 构建没有可比较的版本号，允许升级
 	if u.currentVersion == "dev" {
 		return true, latestVersion, latestCommit, downloadURL, nil
 	}
 
-	// 如果强制升级，直接返回
+	// 强制升级直接返回（§7.5 的相等跳过策略不适用于显式 force）
 	if force {
 		return true, latestVersion, latestCommit, downloadURL, nil
 	}
 
-	// 比较版本号
-	if latestVersion != u.currentVersion {
+	// §7.1：统一补 v 前缀后按 SemVer 2.0.0 比较（golang.org/x/mod/semver）；
+	// 省略的 minor / patch 按 0 处理，+元数据 忽略（§7.2）；
+	// 任一侧 semver.IsValid 为 false 时不参与升级判断，按已是最新处理。
+	current := normalizeSemver(u.currentVersion)
+	latest := normalizeSemver(latestVersion)
+	if !semver.IsValid(latest) || !semver.IsValid(current) {
+		return false, latestVersion, latestCommit, downloadURL, nil
+	}
+
+	// §7.5：只在候选版本严格高于当前版本时升级，相等或更低跳过（不做降级），
+	// 被策略跳过的版本记为已是最新。
+	if semver.Compare(latest, current) > 0 {
 		return true, latestVersion, latestCommit, downloadURL, nil
 	}
-
-	// 版本号相同，比较 Commit ID（如果都有的话）
-	if u.currentCommit != "" && u.currentCommit != "unknown" && latestCommit != "" {
-		// 统一比较长度：使用较短的长度进行比较
-		minLen := min(len(latestCommit), len(u.currentCommit))
-		if latestCommit[:minLen] != u.currentCommit[:minLen] {
-			// Commit 不同，说明是同一版本的不同构建
-			return true, latestVersion, latestCommit, downloadURL, nil
-		}
-	}
-
-	// 版本和 Commit 都相同，不需要升级
 	return false, latestVersion, latestCommit, downloadURL, nil
+}
+
+// normalizeSemver 统一补 v 前缀（§7.2：v 前缀有无等价）。
+func normalizeSemver(version string) string {
+	version = strings.TrimSpace(version)
+	if version == "" || strings.HasPrefix(version, "v") || strings.HasPrefix(version, "V") {
+		return version
+	}
+	return "v" + version
 }
 
 // getLatestVersionAndCommit 从当前打包来源对应的平台获取最新版本号和 Commit ID。
