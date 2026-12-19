@@ -57,26 +57,6 @@ type Skill struct {
 	Namespace     Namespace `json:"namespace"`
 }
 
-func (s Skill) Display() string {
-	name := strings.TrimSpace(s.Name)
-	if name == "" {
-		name = s.Slug
-	}
-	desc := strings.TrimSpace(s.DescriptionZH)
-	if desc == "" {
-		desc = strings.TrimSpace(s.Description)
-	}
-	desc = strings.Join(strings.Fields(desc), " ")
-	runes := []rune(desc)
-	if len(runes) > 60 {
-		desc = string(runes[:60]) + "…"
-	}
-	if desc == "" {
-		return fmt.Sprintf("%s  %s  v%s  %d 次下载", name, s.Slug, s.Version, s.Downloads)
-	}
-	return fmt.Sprintf("%s  %s  v%s  %d 次下载  %s", name, s.Slug, s.Version, s.Downloads, desc)
-}
-
 type Ref struct {
 	UserID    string
 	Namespace string

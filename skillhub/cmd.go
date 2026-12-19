@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 
 	"cnb.cool/dtapp/skills/ui"
@@ -47,6 +48,7 @@ func skillKey(skill Skill) string {
 }
 
 type installPlan struct {
+	target     string
 	dest       string
 	oldVersion string
 	installed  bool
@@ -74,14 +76,23 @@ func runSkillHub(cmd *cobra.Command, args []string, showAll bool) error {
 		return err
 	}
 
+	// 技能清单表格
+	p.Println()
+	ui.BoxTable(
+		[]string{"名称", "标识", "版本", "下载次数", "描述"},
+		skillRows(skills),
+	)
+
 	var chosen []Skill
 	if len(skills) == 1 {
 		chosen = skills
-		p.Printf("技能: %s\n", skills[0].Display())
 	} else {
 		options := make([]ui.Option, len(skills))
 		for i, skill := range skills {
-			options[i] = ui.Option{Display: skill.Display(), Value: skillKey(skill)}
+			options[i] = ui.Option{
+				Display: fmt.Sprintf("%s  v%s", skillKey(skill), skill.Version),
+				Value:   skillKey(skill),
+			}
 		}
 		values, err := ui.RunMultiSelect("选择要下载的技能", options)
 		if err != nil {
@@ -118,53 +129,125 @@ func runSkillHub(cmd *cobra.Command, args []string, showAll bool) error {
 
 	p.Println()
 	var failed int
-	plans := make(map[string][]installPlan, len(chosen))
+	targetNames := make(map[string]string, len(targetOptions))
+	for _, opt := range targetOptions {
+		targetNames[opt.Value] = strings.SplitN(opt.Display, "  ", 2)[0]
+	}
+
+	var results []installResult
 	for _, skill := range chosen {
+		var pending []installPlan
 		for _, target := range targets {
 			dest, err := TargetDir(target, skill.Slug)
 			if err != nil {
-				p.Printf("✗ %s: %v\n", target, err)
+				results = append(results, installResult{skill: skill.Slug, target: targetNames[target], message: err.Error()})
 				failed++
 				continue
 			}
 			oldVersion, installed := InstalledVersion(dest)
-			if installed {
-				p.Printf("检测到已安装 %s（%s），将覆盖 %s\n", skill.Slug, versionLabel(oldVersion), dest)
-			}
-			plans[skill.Slug] = append(plans[skill.Slug], installPlan{
+			pending = append(pending, installPlan{
 				dest:       dest,
 				oldVersion: oldVersion,
 				installed:  installed,
+				target:     targetNames[target],
+			})
+		}
+		if len(pending) == 0 {
+			continue
+		}
+
+		p.Printf("下载 %s …\n", skill.Slug)
+		data, err := client.Download(ctx, skill.Slug)
+		if err != nil {
+			for _, plan := range pending {
+				results = append(results, installResult{skill: skill.Slug, target: plan.target, dest: plan.dest, message: err.Error()})
+			}
+			failed += len(pending)
+			continue
+		}
+		for _, plan := range pending {
+			if err := InstallZip(data, plan.dest); err != nil {
+				results = append(results, installResult{
+					skill: skill.Slug, target: plan.target, dest: plan.dest,
+					version: installSummary(plan, skill.Version), message: err.Error(),
+				})
+				failed++
+				continue
+			}
+			results = append(results, installResult{
+				skill: skill.Slug, target: plan.target, dest: plan.dest,
+				version: installSummary(plan, skill.Version), ok: true,
 			})
 		}
 	}
 
-	for _, skill := range chosen {
-		if len(plans[skill.Slug]) == 0 {
-			continue
+	// 安装结果表格
+	p.Println()
+	resultRows := make([][]string, 0, len(results))
+	for _, r := range results {
+		mark := "✗"
+		if r.ok {
+			mark = "✓"
 		}
-		p.Printf("\n下载 %s …\n", skill.Slug)
-		data, err := client.Download(ctx, skill.Slug)
-		if err != nil {
-			p.Printf("✗ %s: %v\n", skill.Slug, err)
-			failed++
-			continue
-		}
-		for _, plan := range plans[skill.Slug] {
-			if err := InstallZip(data, plan.dest); err != nil {
-				p.Printf("✗ %s: %v\n", plan.dest, err)
-				failed++
-				continue
-			}
-			p.Printf("✓ %s%s\n", plan.dest, installSummary(plan, skill.Version))
-		}
+		resultRows = append(resultRows, []string{r.skill, r.target, r.dest, r.version, mark + " " + r.message})
 	}
+	ui.BoxTable(
+		[]string{"技能", "安装目标", "安装路径", "版本", "结果"},
+		resultRows,
+	)
 
 	if failed > 0 {
 		return fmt.Errorf("%d 个安装任务失败", failed)
 	}
 	p.Println("\n全部完成")
 	return nil
+}
+
+type installResult struct {
+	skill   string
+	target  string
+	dest    string
+	version string
+	ok      bool
+	message string
+}
+
+// skillRows 生成技能清单表格行。
+func skillRows(skills []Skill) [][]string {
+	rows := make([][]string, 0, len(skills))
+	for _, skill := range skills {
+		rows = append(rows, []string{
+			skillDisplayName(skill),
+			skillKey(skill),
+			versionLabel(skill.Version),
+			strconv.Itoa(skill.Downloads),
+			skillDescription(skill),
+		})
+	}
+	return rows
+}
+
+// skillDisplayName 优先显示技能名，为空时回退到 slug。
+func skillDisplayName(skill Skill) string {
+	name := strings.TrimSpace(skill.Name)
+	if name == "" {
+		return skill.Slug
+	}
+	return name
+}
+
+// skillDescription 返回压缩空白后的描述，超长时截断。
+func skillDescription(skill Skill) string {
+	desc := strings.TrimSpace(skill.DescriptionZH)
+	if desc == "" {
+		desc = strings.TrimSpace(skill.Description)
+	}
+	desc = strings.Join(strings.Fields(desc), " ")
+	runes := []rune(desc)
+	if len(runes) > 30 {
+		return string(runes[:30]) + "…"
+	}
+	return desc
 }
 
 func installSummary(plan installPlan, newVersion string) string {
