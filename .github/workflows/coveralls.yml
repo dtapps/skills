@@ -14,12 +14,34 @@ on:
 permissions:
   contents: read
   packages: read
+  actions: read # ci-dedup-action 读取历史 run/job 判定去重所需
 concurrency:
-  group: coveralls-${{ github.ref }}
+  # 用 PR 头提交作为 group 取值：push 与 pull_request 对它取值一致，才能进同一组排队、令去重命中。
+  group: coveralls-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
   queue: max
 jobs:
+  # GitHub CI 去重 Action 使用（github-ci-dedup-action-use）1.0.2
+  # 轻量检查 Job：只调用去重 Action，不做 checkout、不编译。
+  ci_dedup_check:
+    name: 检查去重
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.dedup.outputs.skip }}
+      matched_run_id: ${{ steps.dedup.outputs.matched_run_id }}
+    steps:
+      - name: 检查 CI 去重
+        id: dedup
+        uses: dtapps/ci-dedup-action@v1.0.2
+        with:
+          workflow_file: coveralls.yml
+          # 与下方 coverage Job 的名称一致；事件名会被 Action 自动归一化
+          job_name: coverage
+
+  # 命中历史成功记录时整个 coverage Job 跳过，无需逐步骤加 if。
   coverage:
+    needs: ci_dedup_check
+    if: needs.ci_dedup_check.outputs.skip != 'true'
     runs-on: ubuntu-26.04
     container:
       image: ghcr.io/dtapps/golang:latest

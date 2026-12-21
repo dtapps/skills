@@ -13,14 +13,37 @@ on:
 permissions:
   contents: read
   packages: read # 拉取 GHCR 上的 CI 镜像（公开镜像亦可匿名拉，写上以防仓库转私有）
-# 并发策略：同一分支的多次触发串行排队，绝不取消「正在运行」的旧运行。
+  actions: read # ci-dedup-action 读取历史 run/job 判定去重所需
+# 并发策略：同一提交的 push 与 pull_request 触发串行排队，绝不取消「正在运行」的旧运行。
+# group 必须用 PR 头提交：push 下 github.ref 是分支、PR 下是临时合并提交，取值不同；
+# 用 github.event.pull_request.head.sha || github.sha 才能让两类事件进同一组、令去重命中。
 # queue: max 让同一 group 最多保留 100 个 pending，按 FIFO 依次执行。
 concurrency:
-  group: push-check-${{ github.ref }}
+  group: push-check-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
   queue: max
 jobs:
+  # GitHub CI 去重 Action 使用（github-ci-dedup-action-use）1.0.2
+  # 轻量检查 Job：只调用去重 Action，不做 checkout、不编译。
+  ci_dedup_check:
+    name: 检查去重
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.dedup.outputs.skip }}
+      matched_run_id: ${{ steps.dedup.outputs.matched_run_id }}
+    steps:
+      - name: 检查 CI 去重
+        id: dedup
+        uses: dtapps/ci-dedup-action@v1.0.2
+        with:
+          workflow_file: push.yml
+          # 与下方 check Job 的名称一致；事件名会被 Action 自动归一化
+          job_name: check
+
+  # 命中历史成功记录时整个 check Job 跳过，无需逐步骤加 if。
   check:
+    needs: ci_dedup_check
+    if: needs.ci_dedup_check.outputs.skip != 'true'
     runs-on: ubuntu-26.04
     container:
       image: ghcr.io/dtapps/golang:latest
