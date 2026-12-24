@@ -113,7 +113,7 @@ jobs:
           ref: ${{ github.sha }}
       # GitHub CI 模板脚本 Action 使用（github-ci-templates-action-use）1.3.2
       - name: 同步 CI 模板脚本
-        uses: dtapps/ci-templates@v1.3.4
+        uses: dtapps/ci-templates@v1.4.2
       # 容器工作区是 runner 挂进来的 bind mount（属主是 runner 用户），容器内进程却是 root，
       - name: 让容器内的 git 可用
         shell: bash
@@ -172,7 +172,7 @@ jobs:
           fetch-depth: 0
       # GitHub CI 模板脚本 Action 使用（github-ci-templates-action-use）1.3.2
       - name: 同步 CI 模板脚本
-        uses: dtapps/ci-templates@v1.3.4
+        uses: dtapps/ci-templates@v1.4.2
       - name: 让容器内的 git 可用
         shell: bash
         run: |
@@ -237,7 +237,7 @@ jobs:
           ref: ${{ github.sha }}
       # GitHub CI 模板脚本 Action 使用（github-ci-templates-action-use）1.3.2
       - name: 同步 CI 模板脚本
-        uses: dtapps/ci-templates@v1.3.4
+        uses: dtapps/ci-templates@v1.4.2
       - name: 下载所有产物
         uses: actions/download-artifact@v8
         with:
