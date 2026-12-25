@@ -1,82 +1,19 @@
-# 覆盖率上报到 Coveralls（独立工作流，纯 Go 项目）
-#
-# 为什么独立：
-#   - 与 Codecov 解耦：Coveralls 侧故障 / token 失效不会拖垮 Codecov 上传与测试 job；
-#   - 凭证隔离：只用内置 GITHUB_TOKEN + COVERALLS_REPO_TOKEN，不扩散到 Codecov 流程。
-#
-# https://github.com/coverallsapp/github-action
+# 覆盖率上报到 Coveralls
+# https://github.com/dtapps/ci-templates
 name: Coveralls
+
 on:
   push:
     branches: ['**']
   pull_request:
     branches: ['**']
-permissions:
-  contents: read
-  packages: read
-  actions: read # ci-dedup-action 读取历史 run/job 判定去重所需
-concurrency:
-  # 用 PR 头提交作为 group 取值：push 与 pull_request 对它取值一致，才能进同一组排队、令去重命中。
-  group: coveralls-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: false
-  queue: max
-jobs:
-  # GitHub CI 去重 Action 使用（github-ci-dedup-action-use）1.0.2
-  # 轻量检查 Job：只调用去重 Action，不做 checkout、不编译。
-  ci_dedup_check:
-    name: 检查去重
-    runs-on: ubuntu-latest
-    outputs:
-      skip: ${{ steps.dedup.outputs.skip }}
-      matched_run_id: ${{ steps.dedup.outputs.matched_run_id }}
-    steps:
-      - name: 检查 CI 去重
-        id: dedup
-        uses: dtapps/ci-dedup-action@v1.0.3
-        with:
-          workflow_file: coveralls.yml
-          # 与下方 coverage Job 的名称一致；事件名会被 Action 自动归一化
-          job_name: coverage
 
-  # 命中历史成功记录时整个 coverage Job 跳过，无需逐步骤加 if。
-  coverage:
-    needs: ci_dedup_check
-    if: needs.ci_dedup_check.outputs.skip != 'true'
-    runs-on: ubuntu-26.04
-    container:
-      image: ghcr.io/dtapps/golang:latest
-    env:
-      COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v7
-      # GitHub CI 模板脚本 Action 使用（github-ci-templates-action-use）1.3.2
-      - name: 同步 CI 模板脚本
-        uses: dtapps/ci-templates@v1.5.0
-      - name: 缓存 Go module
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.GO_PATH_DIR }}/pkg/mod
-          key: ${{ runner.os }}-go-mod-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-mod-
-      - name: 缓存 Go build 缓存
-        uses: actions/cache@v6
-        with:
-          path: ${{ format('{0}/.cache/go-build', env.HOME) }}
-          key: ${{ runner.os }}-go-build-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-build-
-      - name: 安装所有依赖
-        run: make deps-go
-      - name: 生成 Go 测试覆盖率（Cobertura）
-        run: make cover-go-cobertura
-      - name: 上传 Go 覆盖率到 Coveralls
-        if: env.COVERALLS_REPO_TOKEN != ''
-        continue-on-error: true
-        uses: coverallsapp/github-action@v2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          file: coverage.xml
-          format: cobertura
-          flag-name: go
+permissions:
+  contents: read # 检出调用方代码与模板仓库自身所需
+  packages: read # 拉取 GHCR 上的 CI 镜像（公开镜像亦可匿名拉，写上以防仓库转私有）
+  actions: read # 去重 Action 查询历史 run / job 所需
+
+jobs:
+  coveralls:
+    uses: dtapps/ci-templates/.github/workflows/coveralls-go.yml@v1.5.1
+    secrets: inherit
