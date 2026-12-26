@@ -13,7 +13,7 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tidwall/gjson v1.22.1
+	github.com/tidwall/gjson v1.22.2
 	golang.org/x/mod v0.44.0
 	golang.org/x/text v0.45.0
 	resty.dev/v3 v3.0.0-rc.4
