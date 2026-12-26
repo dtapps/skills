@@ -79,7 +79,7 @@ require (
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	github.com/tidwall/match v1.2.2 // indirect
+	github.com/tidwall/match v1.2.3 // indirect
 	github.com/tidwall/pretty v1.3.2 // indirect
 	github.com/tonistiigi/go-csvvalue v0.0.0-20240814133006-030d3b2625d0 // indirect
 	github.com/wasilibs/go-sql-formatter/v15 v15.10.1 // indirect
