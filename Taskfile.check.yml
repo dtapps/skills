@@ -61,6 +61,8 @@ tasks:
   go-build:
     desc: 'Go 构建检查（跨平台，不保留产物）'
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     deps:
       - task: go-build-platform
         for:
@@ -70,12 +72,14 @@ tasks:
           OS: '{{index (splitList "/" .P) 0}}'
           ARCH: '{{index (splitList "/" .P) 1}}'
     cmds:
-      - 'echo "[Check] -> 运行 Go 构建检查 (平台: {{.GO_PLATFORMS}}, Tags: {{.GO_TAGS}})..."'
+      - 'echo "[Check] -> 运行 Go 构建检查 (平台: {{.GO_PLATFORMS}}, 标签: {{.GO_TAGS}}, 范围: {{.GO_SCAN}})..."'
 
   # 编译单个平台（内部任务，由 go-build 逐个平台调用，产物写临时目录后立即清理）
   go-build-platform:
     internal: true
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     cmds:
       - |
         set -eu
@@ -89,6 +93,8 @@ tasks:
   go-lint:
     desc: 'Go lint 扫描（golangci-lint fmt + run，跨平台）'
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     vars:
       GOLANGCI_BIN:
         sh: |
@@ -105,7 +111,7 @@ tasks:
       # IGNORE_TOOL_ERROR=true 时给命令追加 || true，容忍 golangci-lint 与当前 Go 版本不兼容的报错
       - cmd: |
           set -eu
-          echo "[Check] -> 运行 Go lint 扫描 (平台: {{.GO_PLATFORMS}}, Tags: {{.GO_TAGS}})..."
+          echo "[Check] -> 运行 Go lint 扫描 (平台: {{.GO_PLATFORMS}}, 标签: {{.GO_TAGS}}, 范围: {{.GO_SCAN}})..."
           for p in {{.GO_PLATFORMS_SP}}; do
             os=${p%%/*}
             arch=${p#*/}
@@ -118,6 +124,8 @@ tasks:
   go-fix:
     desc: 'Go lint 自动修复（golangci-lint run --fix）'
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     vars:
       GOLANGCI_BIN:
         sh: |
@@ -133,22 +141,26 @@ tasks:
     cmds:
       # IGNORE_TOOL_ERROR=true 时给命令追加 || true
       - cmd: |
-          echo "[Check] -> 运行 Go fix 问题 (Tags: {{.GO_TAGS}})..."
+          echo "[Check] -> 运行 Go fix 问题 (标签: {{.GO_TAGS}}, 范围: {{.GO_SCAN}})..."
           "{{.GOLANGCI_BIN}}" run --fix --build-tags {{.GO_TAGS}} {{.GO_SCAN}}{{if eq .IGNORE_TOOL_ERROR "true"}} || true{{end}}
 
   # 运行 Go 单元测试
   go-test:
     desc: 'Go 单元测试'
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     cmds:
       - |
-        echo "[Check] -> 运行 Go 单元测试 (Tags: {{.GO_TAGS}})..."
+        echo "[Check] -> 运行 Go 单元测试 (标签: {{.GO_TAGS}}, 范围: {{.GO_TEST_SCAN}}, 参数: {{.GO_TEST_FLAGS}})..."
         "{{.GO_BIN}}" test -tags={{.GO_TAGS}} {{.GO_TEST_FLAGS}} {{.GO_TEST_SCAN}}
 
   # 运行 Go 依赖漏洞检查（govulncheck 先查 go.mod 的 tool 块，再回退 PATH，都没有则自动 go get -tool 安装）
   go-vuln:
     desc: 'Go 依赖漏洞检查（govulncheck）'
     silent: true
+    status:
+      - test -z '{{.GO_BIN}}'
     vars:
       GOVULNCHECK_BIN:
         sh: |
@@ -164,12 +176,12 @@ tasks:
     cmds:
       # IGNORE_TOOL_ERROR=true 时给命令追加 || true
       - cmd: |
-          echo "[Check] -> 运行 Go 依赖漏洞检查 (Tags: {{.GO_TAGS}})..."
+          echo "[Check] -> 运行 Go 依赖漏洞检查 (标签: {{.GO_TAGS}}, 范围: {{.GO_SCAN}})..."
           "{{.GOVULNCHECK_BIN}}" -tags={{.GO_TAGS}} -scan=package -show verbose {{.GO_SCAN}}{{if eq .IGNORE_TOOL_ERROR "true"}} || true{{end}}
 
-  # 检查项目（顺序执行，失败即停）
+  # 检查 Go 项目（顺序执行，失败即停）
   go:
-    desc: '检查项目（构建、lint、修复、单测、漏洞）'
+    desc: '检查 Go 项目（构建、lint、修复、单测、漏洞）'
     cmds:
       - task: go-build
       - task: go-lint
@@ -179,6 +191,6 @@ tasks:
 
   # 检查/测试项目
   all:
-    desc: '检查/测试项目'
+    desc: '检查/测试项目（Go）'
     cmds:
       - task: go

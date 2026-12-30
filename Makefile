@@ -661,51 +661,17 @@ push-force:
 ## 测试覆盖率 相关
 #####################
 
-# 定义 Lint 过程中需要激活的 Go Build Tags
-# dtskills_release：upgrade 等发布包功能
-# dtskills_skillhub：skillhub 技能下载命令
-LINT_TAGS = purego,dtskills_release,dtskills_skillhub
-
-# ── 清单配置：新增目录 / 生成代码只改这里，下面的命令不散落路径 ──────────────
-# Go 扫描范围：本仓库没有 internal/，入口 main.go 在根目录、业务在各子包，
-# 全量扫 ./... 才不会漏掉主包（覆盖率分母要包含命令行入口）。
-GO_COVER_SCAN = ./...
-# Go 排除目录（包路径前缀，空格分隔）：当前没有 ent 之类的生成代码目录，留空即可。
-# 以后引入生成代码时在这里按 /path 列出，下面的命令不用改。
-GO_COVER_EXCLUDE =
-# 关闭 vet 检查，加快测试与覆盖率统计速度
-GO_COVER_TEST_FLAGS = -vet=off
-
-# -coverpkg 只收「扫描范围内且不在排除列表」的包。用 $$(...) 让 go list 在配方执行时才跑，
-# 避免任何 make 目标都触发一次包扫描；grep 参数由排除列表生成，加目录不用改命令。
-GO_COVER_EXCLUDE_ARGS = $(foreach d,$(GO_COVER_EXCLUDE),-e '$(d)')
-ifeq ($(strip $(GO_COVER_EXCLUDE)),)
-GO_COVER_PKGS = $$(go list -tags=$(LINT_TAGS) $(GO_COVER_SCAN) | paste -sd, -)
-else
-GO_COVER_PKGS = $$(go list -tags=$(LINT_TAGS) $(GO_COVER_SCAN) | grep -v $(GO_COVER_EXCLUDE_ARGS) | paste -sd, -)
-endif
-GO_COVER_ARGS = $(GO_COVER_TEST_FLAGS) -tags=$(LINT_TAGS) -coverpkg=$(GO_COVER_PKGS) -coverprofile=coverage.out $(GO_COVER_SCAN)
-
-# Go 覆盖率（golang 格式）→ coverage.out；CNB 的 testing:coverage 与 Codecov 都读这份
 .PHONY: cover-go
 cover-go:
-	@echo "[Coverage] Go 测试覆盖率 → coverage.out"
-	go test $(GO_COVER_ARGS)
-	go tool cover -func=coverage.out
+	task cover:go-cover
 
-# Go 覆盖率 + JUnit（Codecov Test Analytics 用），依赖 CI 镜像预装的 gotestsum
 .PHONY: junit-go
 junit-go:
-	@echo "[Coverage] Go 测试 → coverage.out + go-test-report.xml"
-	gotestsum --junitfile go-test-report.xml -- $(GO_COVER_ARGS)
-	go tool cover -func=coverage.out
+	task cover:go-junit
 
-# Coveralls 的 golang parser 会把包前缀压成 basename，改用 Cobertura 保留完整 filename 路径。
-# gocover-cobertura 由统一 CI 镜像预装；-strict 让「包/模块信息缺失被静默跳过」直接失败。
 .PHONY: cover-go-cobertura
-cover-go-cobertura: cover-go
-	@echo "[Coverage] coverage.out → coverage.xml（Cobertura）"
-	GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=$(LINT_TAGS)" gocover-cobertura -by-files -strict < coverage.out > coverage.xml
+cover-go-cobertura:
+	task cover:go-cobertura
 
 #####################
 ## 同步 相关
@@ -715,7 +681,7 @@ cover-go-cobertura: cover-go
 .PHONY: fetch-scripts
 fetch-scripts:
 	@echo "[Scripts] 同步 CI 模板脚本..."
-	sh scripts/ci/fetch-scripts.sh --with task.check.go
+	sh scripts/ci/fetch-scripts.sh --with task,task.check.go,task.cover.go
 
 # 更新 fetch-scripts.sh 自身（按 CI 平台自动选源）
 .PHONY: update-fetch-scripts
