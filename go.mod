@@ -4,7 +4,7 @@ go 1.28rc1
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.4.2
+	charm.land/bubbletea/v2 v2.5.0
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.2
 	github.com/minio/selfupdate v0.6.0
@@ -13,7 +13,7 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tidwall/gjson v1.22.3
+	github.com/tidwall/gjson v1.22.4
 	golang.org/x/mod v0.44.0
 	golang.org/x/text v0.45.0
 	resty.dev/v3 v3.0.0-rc.4
@@ -141,7 +141,7 @@ require (
 	github.com/hexops/gotextdiff v1.0.3 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/itchyny/go-yaml v0.0.0-20261030110000-18a91f8189a6 // indirect
-	github.com/itchyny/gojq v0.12.21 // indirect
+	github.com/itchyny/gojq v0.12.22 // indirect
 	github.com/itchyny/timefmt-go v0.1.9 // indirect
 	github.com/jgautheron/goconst v1.11.0 // indirect
 	github.com/jjti/go-spancheck v0.6.5 // indirect
